@@ -60,6 +60,10 @@ public final class ShapeStore {
      */
     static final class StoredLine {
         double[][] nodes;
+        /** How the line bends ({@link LineCurve.Mode}); absent = handles. */
+        String curve;
+        /** Smooth's tightness, when it is not the usual 0.5. */
+        Double tight;
         String profile;
         boolean solid;
         String gradient;
@@ -101,6 +105,8 @@ public final class ShapeStore {
             c.nodes.add(node);
         }
         if (c.nodes.size() < 2) return null;
+        c.mode = LineCurve.Mode.byName(sl.curve);
+        if (sl.tight != null) c.tightness = Math.max(0, Math.min(1, sl.tight));
         LineShape l = new LineShape(c);
         l.profile = LineProfile.valueOf(sl.profile);
         l.solid = sl.solid;
@@ -148,6 +154,9 @@ public final class ShapeStore {
             sl.nodes[i] = new double[]{n.p.x, n.p.y, n.p.z, n.in.x, n.in.y, n.in.z,
                     n.out.x, n.out.y, n.out.z, n.r, n.tw};
         }
+        sl.curve = l.curve.mode == LineCurve.Mode.HANDLES ? null : l.curve.mode.name();
+        sl.tight = l.curve.mode == LineCurve.Mode.SMOOTH && Math.abs(l.curve.tightness - 0.5) > 1e-9
+                ? l.curve.tightness : null;
         sl.profile = l.profile.name();
         sl.solid = l.solid;
         sl.gradient = l.gradient.name();

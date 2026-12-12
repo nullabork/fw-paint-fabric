@@ -7,6 +7,9 @@ import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * The Place options (Don't match palette, Fill voids first, Place in air, Only place inside
@@ -41,6 +44,58 @@ public final class PlaceOptions {
 
     public static boolean perpSnapApplies(PlacementMode m, PaintType type) {
         return m == PlacementMode.FACE_PERP || (m.places() && type == PaintType.PATTERN);
+    }
+
+    /** Smart fluid placement only matters while painting buckets, which only Solid does. */
+    public static boolean smartFluidApplies(PlacementMode m, PaintType type) {
+        return type == PaintType.SOLID && PaintPlacer.smartFluidApplies(m);
+    }
+
+    /**
+     * One on/off Place option: its name, the one-line note under it, the longer sentence quick
+     * select shows, whether it is session-only, and which mode / paint type it applies to.
+     */
+    public record Opt(String name, String note, String longNote, boolean session, BooleanSupplier get,
+                      Consumer<Boolean> set, BiPredicate<PlacementMode, PaintType> applies) {
+        /** Does it apply to what is selected right now? */
+        public boolean appliesNow() {
+            GradientConfig c = ConfigManager.get();
+            return applies.test(c.placementMode, c.activePaintType);
+        }
+    }
+
+    private static final List<Opt> OPTS = List.of(
+            new Opt("Don't match palette", "Don't spread over what you just painted.",
+                    "Stop the Face modes spreading over blocks of your current palette, pattern or Solid "
+                            + "block. Resets on relaunch.", true,
+                    () -> Gradient.dontMatchPalette, v -> Gradient.dontMatchPalette = v,
+                    (m, t) -> dontMatchApplies(m)),
+            new Opt("Fill voids first", "In markers: level the gaps first.",
+                    "Face any / Face target in markers: level the gaps before growing outward.", false,
+                    () -> ConfigManager.get().faceFillVoids,
+                    v -> { ConfigManager.get().faceFillVoids = v; ConfigManager.save(); },
+                    (m, t) -> fillVoidsApplies(m)),
+            new Opt("Place in air", "Paint at reach when aiming at nothing.",
+                    "Place blocks with nothing next to them straight into the air; aim at the sky to "
+                            + "paint at reach.", false,
+                    () -> ConfigManager.get().placeInAir,
+                    v -> { ConfigManager.get().placeInAir = v; ConfigManager.save(); },
+                    (m, t) -> placeInAirApplies(m)),
+            new Opt("Smart fluid placement", "Water: pour every other cell, the gaps fill themselves.",
+                    "Painting water from buckets: pour every other cell and let the gaps turn into "
+                            + "sources by themselves.", false,
+                    () -> ConfigManager.get().smartFluidPlacement,
+                    v -> { ConfigManager.get().smartFluidPlacement = v; ConfigManager.save(); },
+                    PlaceOptions::smartFluidApplies),
+            new Opt("Only place inside markers", "A click on a marker's outside places nothing.",
+                    "A click that would start painting on the outside of a marker places nothing.", false,
+                    () -> ConfigManager.get().onlyInsideMarkers,
+                    v -> { ConfigManager.get().onlyInsideMarkers = v; ConfigManager.save(); },
+                    (m, t) -> onlyInsideApplies(m)));
+
+    /** The on/off options, in the order every screen lists them. Perp snap (45° / 90°) is separate. */
+    public static List<Opt> toggles() {
+        return OPTS;
     }
 
     // ---- toggles (wheel + Place tab) ----------------------------------------------------------------
@@ -80,6 +135,9 @@ public final class PlaceOptions {
         if (Gradient.dontMatchPalette && dontMatchApplies(mode)) out.add("● Don't match palette");
         if (!cfg.faceFillVoids && fillVoidsApplies(mode)) out.add("Fill voids first: off");
         if (!cfg.placeInAir && placeInAirApplies(mode)) out.add("Place in air: off");
+        if (!cfg.smartFluidPlacement && smartFluidApplies(mode, cfg.activePaintType)) {
+            out.add("Smart fluid placement: off");
+        }
         if (cfg.onlyInsideMarkers && onlyInsideApplies(mode)) out.add("Only inside markers: on");
         if (cfg.perpSnapDegrees != 45 && perpSnapApplies(mode, cfg.activePaintType)) {
             out.add("Perp snap " + cfg.perpSnapDegrees + "°");

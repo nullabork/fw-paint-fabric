@@ -80,14 +80,40 @@ final class Gizmo {
      * the see-through text pipeline, so its vertices carry the white-texel UV, every quad is
      * emitted in both windings (that pipeline culls back faces), and alpha is scaled down.
      */
-    record Em(PoseStack.Pose pose, VertexConsumer vc, Vec3 cam, boolean ghost) {}
+    record Em(PoseStack.Pose pose, VertexConsumer vc, Vec3 cam, boolean ghost, float ghostAlpha) {
+        Em(PoseStack.Pose pose, VertexConsumer vc, Vec3 cam, boolean ghost) {
+            this(pose, vc, cam, ghost, GHOST_ALPHA);
+        }
+    }
 
     private static final float GHOST_ALPHA = 0.4f;
+    /** The on-top pass over a marker drawn as blocks: nearly solid, or its own colours drown it. */
+    private static final float OVER_BLOCKS_ALPHA = 0.9f;
+
+    /**
+     * The draw order of everything that belongs ON TOP of the markers' own colours: controls,
+     * curve lines, handles, edge cages. Marker faces (tint, block look, gradient preview) are
+     * orders 0 and 1; whatever their pipeline, they can never paint over a later order.
+     */
+    static final int ORDER_CONTROLS = 2;
+    /** The toolbar: over the controls too. */
+    static final int ORDER_TOOLBAR = 3;
 
     /** Submit {@code draw} twice: depth-tested, then as the faint see-through ghost. */
     static void twoPass(SubmitNodeCollector col, PoseStack ps, Vec3 cam, Consumer<Em> draw) {
-        col.submitCustomGeometry(ps, RenderTypes.debugFilledBox(), (pose, vc) -> draw.accept(new Em(pose, vc, cam, false)));
-        col.submitCustomGeometry(ps, WorldDraw.seeThrough(), (pose, vc) -> draw.accept(new Em(pose, vc, cam, true)));
+        twoPass(col, ps, cam, false, draw);
+    }
+
+    /**
+     * As {@link #twoPass(SubmitNodeCollector, PoseStack, Vec3, Consumer)}; {@code overBlocks} for
+     * a marker shown as blocks or as its gradient, whose controls mostly sit INSIDE those solid
+     * faces: the on-top pass is then drawn nearly solid so they read clearly against them.
+     */
+    static void twoPass(SubmitNodeCollector col, PoseStack ps, Vec3 cam, boolean overBlocks, Consumer<Em> draw) {
+        float a = overBlocks ? OVER_BLOCKS_ALPHA : GHOST_ALPHA;
+        var over = col.order(ORDER_CONTROLS);
+        over.submitCustomGeometry(ps, RenderTypes.debugFilledBox(), (pose, vc) -> draw.accept(new Em(pose, vc, cam, false)));
+        over.submitCustomGeometry(ps, WorldDraw.seeThrough(), (pose, vc) -> draw.accept(new Em(pose, vc, cam, true, a)));
     }
 
     /**
@@ -97,7 +123,7 @@ final class Gizmo {
     static void onTop(SubmitNodeCollector col, PoseStack ps, Vec3 cam, Consumer<Em> draw) {
         // A later order than everything else the markers submit: translucent marker faces and
         // edges would otherwise blend over the toolbar wherever it overlaps a marker.
-        col.order(2).submitCustomGeometry(ps, WorldDraw.seeThrough(), (pose, vc) -> draw.accept(new Em(pose, vc, cam, true)));
+        col.order(ORDER_TOOLBAR).submitCustomGeometry(ps, WorldDraw.seeThrough(), (pose, vc) -> draw.accept(new Em(pose, vc, cam, true)));
     }
 
     static void v(Em e, Vec3 p, int argb) {
@@ -109,7 +135,7 @@ final class Gizmo {
 
     static void quad(Em e, int argb, Vec3 a, Vec3 b, Vec3 c, Vec3 d) {
         if (e.ghost()) {
-            int alpha = Math.round(((argb >>> 24) & 0xFF) * GHOST_ALPHA);
+            int alpha = Math.round(((argb >>> 24) & 0xFF) * e.ghostAlpha());
             argb = (alpha << 24) | (argb & 0xFFFFFF);
         }
         v(e, a, argb);

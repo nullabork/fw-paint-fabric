@@ -161,15 +161,26 @@ public final class PaintPlacer {
         boolean down = mc.options.keyUse.isDown();
         // Aiming at a shape-marker control block: right-click belongs to the shape (extrude),
         // not to painting.
-        if (down && !lastUseDown && !co.fax.wang.shape.ShapeMarkers.controlAimed()) start(mc, cfg, pm);
+        if (down && !lastUseDown && !co.fax.wang.shape.ShapeMarkers.controlAimed()) {
+            start(mc, cfg, pm);
+            if (active) QuickRecent.recordCurrent(); // a set-up is remembered once it has painted
+        }
         if (active && down) {
             if (mode == PlacementMode.FILL3D && !regionFill) tickFill(mc);
             else if (mode != PlacementMode.FILL3D) tickColumns(mc);
         } else if (!down && lastUseDown && !regionFill) {
-            reset(); // release ends the operation; the next press starts fresh
+            if (fluidGaps.isEmpty()) {
+                reset(); // release ends the operation; the next press starts fresh
+            } else {
+                // Smart fluid placement still owes the gaps it held back: a short click gets
+                // them settled too, then the press finishes on its own.
+                queue.clear();
+                regionFill = true;
+            }
         }
         if (!queue.isEmpty()) drain(mc);
-        if (regionFill && queue.isEmpty()) reset(); // a region fill finishes on its own
+        if (active && (down || regionFill)) tickFluidGaps(mc);
+        if (regionFill && queue.isEmpty() && fluidGaps.isEmpty()) reset(); // a region fill finishes on its own
         lastUseDown = down;
     }
 
@@ -615,6 +626,7 @@ public final class PaintPlacer {
     private static void tickColumns(Minecraft mc) {
         if (columns.isEmpty()) return;
         if (!queue.isEmpty()) return; // let the current layer land before advancing
+        if (!fluidGaps.isEmpty()) return; // smart fluid placement is still settling this layer
         if (--layerCooldown > 0) return;
         layerCooldown = LAYER_INTERVAL;
         enqueueLayer(mc);
@@ -1046,15 +1058,102 @@ public final class PaintPlacer {
      * air (Place in air), or with that off is retried later once a neighbour lands.
      */
     private static void drain(Minecraft mc) {
+        drainPass(mc, 0);
+    }
+
+    /** Smart fluid placement applies to the modes that paint an area. */
+    public static boolean smartFluidApplies(PlacementMode m) {
+        return m.isFace() || m == PlacementMode.FACE_PERP || m == PlacementMode.FILL3D;
+    }
+
+    /**
+     * The cells smart fluid placement pours first: every other one each way (world x and z both
+     * even), on every level. Between them each gap has two sources beside it, which is what makes
+     * water turn into a source by itself; the diagonal gaps follow once those have turned.
+     */
+    static boolean fluidGrid(BlockPos cell) {
+        return (cell.getX() & 1) == 0 && (cell.getZ() & 1) == 0;
+    }
+
+    /** Gap cells held back this press; the cells this press poured; gaps it decided to pour after all. */
+    private static final java.util.LinkedHashSet<BlockPos> fluidGaps = new java.util.LinkedHashSet<>();
+    private static final Set<BlockPos> fluidPoured = new HashSet<>(), fluidForced = new HashSet<>();
+    /** Poured cells plus the gaps expected to turn into sources by themselves. */
+    private static final Set<BlockPos> fluidWill = new HashSet<>();
+    /** Ticks since the press last poured a cell or met a new gap. */
+    private static int fluidQuiet;
+    /** Buckets this press has emptied. */
+    private static int fluidPours;
+    private static final int FLUID_SETTLE = 10;
+
+    /**
+     * Smart fluid placement, once the press has gone quiet (everything in reach is queued and
+     * the grid is poured): work out which held-back gaps will turn into sources by themselves and
+     * pour only the ones that will not, as few as it takes.
+     */
+    private static void tickFluidGaps(Minecraft mc) {
+        if (fluidGaps.isEmpty() || !queue.isEmpty()) return;
+        // Held, more cells may still come into reach; released (or a one-go fill), this is all of them.
+        if (!regionFill && ++fluidQuiet < FLUID_SETTLE) return;
+        fluidQuiet = 0;
+        List<BlockPos> gaps = new ArrayList<>();
+        for (BlockPos g : fluidGaps) {
+            if (!mc.level.getFluidState(g).isSource() && Gradient.emptyCell(mc.level.getBlockState(g))) gaps.add(g);
+        }
+        fluidGaps.clear();
+        List<BlockPos> pour = FluidPlan.gapsToPour(gaps, fluidWill,
+                p -> mc.level.getFluidState(p).isSource() && mc.level.getFluidState(p).is(net.minecraft.tags.FluidTags.WATER),
+                p -> mc.level.getBlockState(p).isSolid());
+        // A press that poured nothing and still finds gaps: they had their chance to turn
+        // (a second click on the same area), so it fills them.
+        if (pour.isEmpty() && fluidPours == 0) pour = gaps;
+        for (BlockPos g : pour) {
+            fluidForced.add(g);
+            queue.add(new Pending(g, null, 0));
+        }
+    }
+
+    /**
+     * A gap whose grid cells were already water sources before this press: an earlier press
+     * poured the grid here and this gap did not turn by itself, so this press fills it. (Where
+     * the grid is not there yet, the press pours the grid and holds the gap back as usual.)
+     */
+    private static boolean fluidGridAlreadyThere(Minecraft mc, BlockPos gap) {
+        int[] dxs = (gap.getX() & 1) == 0 ? new int[]{0} : new int[]{-1, 1};
+        int[] dzs = (gap.getZ() & 1) == 0 ? new int[]{0} : new int[]{-1, 1};
+        boolean found = false;
+        for (int dx : dxs) {
+            for (int dz : dzs) {
+                BlockPos g = gap.offset(dx, 0, dz);
+                if (fluidPoured.contains(g)) return false; // this press's grid: give it its chance
+                var fs = mc.level.getFluidState(g);
+                if (fs.isSource() && fs.is(net.minecraft.tags.FluidTags.WATER)) found = true;
+            }
+        }
+        return found;
+    }
+
+    private static int drainPass(Minecraft mc, int placed) {
         LocalPlayer player = mc.player;
         GradientConfig cfg = ConfigManager.get();
-        int placed = 0;
         int budget = queue.size(); // one pass — retries wait for the next tick
         while (!queue.isEmpty() && placed < PLACE_PER_TICK && budget-- > 0) {
             Pending p = queue.poll();
             if (!Gradient.emptyCell(mc.level.getBlockState(p.cell()))) continue;
+            // Water / lava from a bucket: a cell that already holds a source is done.
+            boolean fluid = type == PaintType.SOLID && Gradient.isBucketFluid(solidChosen);
+            if (fluid && mc.level.getFluidState(p.cell()).isSource()) continue;
+            // Poured already this press (the server may not have answered yet): never twice.
+            if (fluid && fluidPoured.contains(p.cell())) continue;
+            boolean smart = fluid && cfg.smartFluidPlacement && solidChosen == net.minecraft.world.level.block.Blocks.WATER
+                    && smartFluidApplies(mode);
+            if (smart && !fluidGrid(p.cell()) && !fluidForced.contains(p.cell())
+                    && !fluidGridAlreadyThere(mc, p.cell())) {
+                if (fluidGaps.add(p.cell())) fluidQuiet = 0;
+                continue;
+            }
             BlockPos support = findSupport(mc, p.cell());
-            if (support == null && !cfg.placeInAir) {
+            if (!fluid && support == null && !cfg.placeInAir) {
                 if (p.tries() + 1 < MAX_TRIES) queue.add(new Pending(p.cell(), p.g(), p.tries() + 1));
                 continue;
             }
@@ -1065,9 +1164,9 @@ public final class PaintPlacer {
                     slot = slotOf(player, solidChosen);
                     if (slot < 0) {
                         overlay(mc, Gradient.message("Solid", "out of "
-                                + new ItemStack(solidChosen.asItem()).getHoverName().getString(), null));
+                                + new ItemStack(Gradient.itemOfBlock(solidChosen)).getHoverName().getString(), null));
                         reset();
-                        return;
+                        return placed;
                     }
                 }
                 case NOISE -> {
@@ -1109,9 +1208,28 @@ public final class PaintPlacer {
                 overlay(mc, Gradient.message(type == PaintType.PATTERN ? "Pattern" : "Palette",
                         "'" + pal + "' ran out of " + name, null));
                 reset();
-                return;
+                return placed;
             }
             if (slot < 0) continue;
+            if (fluid) {
+                switch (BlockPlacement.pour(mc, player, slot, p.cell(), cfg.placeInAir)) {
+                    case POURED -> {
+                        placed++;
+                        fluidPoured.add(p.cell());
+                        fluidWill.add(p.cell());
+                        fluidPours++;
+                        fluidQuiet = 0;
+                    }
+                    case NO_SUPPORT -> {
+                        if (p.tries() + 1 < MAX_TRIES) queue.add(new Pending(p.cell(), p.g(), p.tries() + 1));
+                        else overlay(mc, Gradient.message("Solid", mc.getSingleplayerServer() == null
+                                ? "on a server a bucket needs a block face beside the cell, in view and within reach"
+                                : "Place in air is off, so a bucket needs a block face beside the cell", null));
+                    }
+                    default -> { }
+                }
+                continue;
+            }
             if (support != null) {
                 Direction face = Direction.getNearest(
                         p.cell().getX() - support.getX(), p.cell().getY() - support.getY(),
@@ -1130,6 +1248,7 @@ public final class PaintPlacer {
                 GradientCaches.recordPattern(patternPlace, p.cell());
             }
         }
+        return placed;
     }
 
     // ---- marker segments ------------------------------------------------------------------------
@@ -1400,7 +1519,7 @@ public final class PaintPlacer {
         to = Math.min(to, items.size());
         for (int slot = from; slot < to; slot++) {
             ItemStack st = items.get(slot);
-            if (!st.isEmpty() && st.getItem() instanceof BlockItem bi && bi.getBlock() == block) return slot;
+            if (!st.isEmpty() && Gradient.solidBlockOf(st.getItem()) == block) return slot;
         }
         return -1;
     }
@@ -1409,6 +1528,12 @@ public final class PaintPlacer {
 
     private static void reset() {
         active = false;
+        fluidGaps.clear();
+        fluidPoured.clear();
+        fluidForced.clear();
+        fluidWill.clear();
+        fluidQuiet = 0;
+        fluidPours = 0;
         regionFill = false;
         solidChosen = null;
         prepared = null;

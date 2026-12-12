@@ -66,10 +66,10 @@ public class GradientFabric implements ClientModInitializer {
             PaintPlacer.renderPreview(col, cam);
         });
 
-        // In-game HUD helper text (26.2: HudElementRegistry; HudRenderCallback is gone).
+        // In-game HUD helper text (26.2: HudElementRegistry; 26.4: the element takes the extractor alone).
         HudElementRegistry.addLast(
                 Identifier.fromNamespaceAndPath(Gradient.MOD_ID, "mode_status"),
-                (g, deltaTracker) -> HudOverlay.render(g));
+                HudOverlay::render);
 
         Gradient.LOG.info("{} initialised (fabric)", Gradient.MOD_ID);
     }

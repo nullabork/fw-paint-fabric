@@ -48,8 +48,8 @@ public final class HudOverlay {
         // First-run guidance: with no paint tool assigned at all the HUD (only in this case)
         // points at the Settings tab, where the tool picker lives.
         if (cfg.paintTool.isEmpty()) {
-            backing(g, x, y, mc.font.width(noToolLine()), mc.font.lineHeight);
-            g.text(mc.font, noToolLine(), x, y, Ui.ATTENTION);
+            backing(g, x, y, Ui.font().width(noToolLine()), Ui.font().lineHeight);
+            g.text(Ui.font(), noToolLine(), x, y, Ui.ATTENTION);
             return;
         }
         if (!Gradient.holdingPaintTool(mc)) return; // HUD only while the tool is held
@@ -68,7 +68,7 @@ public final class HudOverlay {
     public static int[] drawHud(GuiGraphicsExtractor g, int x, int y, PlacementMode mode) {
         Minecraft mc = Minecraft.getInstance();
         GradientConfig cfg = ConfigManager.get();
-        Font font = mc.font;
+        Font font = Ui.font();
         int lh = font.lineHeight + 1;
         if (lastW > 0) backing(g, x, y, lastW, lastH);
 
@@ -115,7 +115,7 @@ public final class HudOverlay {
      */
     private static int[] renderSelectionRow(GuiGraphicsExtractor g, Minecraft mc,
                                             GradientConfig cfg, int x, int y) {
-        Font font = mc.font;
+        Font font = Ui.font();
         int rowH = 18;
         if (cfg.activePaintType == PaintType.SOLID) {
             if (cfg.solidMatch == SolidMatch.SELECTED) {

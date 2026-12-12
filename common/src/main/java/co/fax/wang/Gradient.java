@@ -77,9 +77,9 @@ public final class Gradient {
         boolean down = wheelKey.isDown();
         if (down && !wheelWasDown && client.gui.screen() == null) {
             if (holdingPaintTool(client)) {
-                client.setScreenAndShow(new co.fax.wang.wheel.WheelScreen());
+                client.setScreenAndShow(new QuickSelectScreen());
             } else {
-                overlay(client, "FW Paint: hold your paint tool to use the wheel");
+                overlay(client, "FW Paint: hold your paint tool to use quick select");
             }
         }
         wheelWasDown = down;
@@ -249,8 +249,7 @@ public final class Gradient {
         int to = Math.min(cfg.source == GradientSource.HOTBAR ? 9 : 36, items.size());
         for (int slot = from; slot < to; slot++) {
             ItemStack st = items.get(slot);
-            if (!(st.getItem() instanceof net.minecraft.world.item.BlockItem bi)) continue;
-            if (bi.getBlock().defaultBlockState().isAir()) continue;
+            if (solidBlockOf(st.getItem()) == null) continue;
             Identifier id = BuiltInRegistries.ITEM.getKey(st.getItem());
             if (id == null) continue;
             String s = id.toString();
@@ -327,9 +326,32 @@ public final class Gradient {
         if (id == null || id.isEmpty()) return null;
         Identifier ident = Identifier.tryParse(id);
         if (ident == null) return null;
-        return BuiltInRegistries.ITEM.getOptional(ident)
-                .map(item -> item instanceof net.minecraft.world.item.BlockItem bi ? bi.getBlock() : null)
-                .orElse(null);
+        return BuiltInRegistries.ITEM.getOptional(ident).map(Gradient::solidBlockOf).orElse(null);
+    }
+
+    /**
+     * The block an item paints with as Solid's "This block": a block item's block, or water /
+     * lava for their buckets. Null for anything else.
+     */
+    public static net.minecraft.world.level.block.Block solidBlockOf(Item item) {
+        if (item instanceof net.minecraft.world.item.BlockItem bi) {
+            return bi.getBlock().defaultBlockState().isAir() ? null : bi.getBlock();
+        }
+        if (item == net.minecraft.world.item.Items.WATER_BUCKET) return net.minecraft.world.level.block.Blocks.WATER;
+        if (item == net.minecraft.world.item.Items.LAVA_BUCKET) return net.minecraft.world.level.block.Blocks.LAVA;
+        return null;
+    }
+
+    /** The inventory item that places {@code block}: its block item, or the bucket for water / lava. */
+    public static Item itemOfBlock(net.minecraft.world.level.block.Block block) {
+        if (block == net.minecraft.world.level.block.Blocks.WATER) return net.minecraft.world.item.Items.WATER_BUCKET;
+        if (block == net.minecraft.world.level.block.Blocks.LAVA) return net.minecraft.world.item.Items.LAVA_BUCKET;
+        return block.asItem();
+    }
+
+    /** True for the blocks that are poured from a bucket (water, lava). */
+    public static boolean isBucketFluid(net.minecraft.world.level.block.Block block) {
+        return block == net.minecraft.world.level.block.Blocks.WATER || block == net.minecraft.world.level.block.Blocks.LAVA;
     }
 
     /**
@@ -343,5 +365,32 @@ public final class Gradient {
         return BuiltInRegistries.ITEM.getOptional(ident)
                 .map(item -> new ItemStack((Item) item).getHoverName().getString())
                 .orElse(id);
+    }
+
+    // ---- Noise paint: "Scale, just for now" -------------------------------------------------------
+
+    /** A Scale that stands in for the active palette's own while painting Noise; 0 = none. Not saved. */
+    public static double noiseScaleOverride;
+    /** The palette the override belongs to; it lapses as soon as another palette is in use. */
+    public static String noiseScaleOverrideFor = "";
+
+    /**
+     * The noise scales (x, y, z) painting and the Paint screen's preview use for {@code p}: its
+     * own, or the override while {@code p} is the palette in use (an unlocked palette keeps its
+     * proportions).
+     */
+    public static double[] noiseScales(co.fax.wang.palette.Palette p) {
+        if (noiseScaleOverride > 0) {
+            co.fax.wang.palette.Palette active =
+                    co.fax.wang.palette.PaletteStore.activeOf(co.fax.wang.palette.PaletteKind.GRADIENT);
+            if (active == null || !active.id.equals(noiseScaleOverrideFor)) {
+                noiseScaleOverride = 0;
+                noiseScaleOverrideFor = "";
+            } else if (p.id.equals(noiseScaleOverrideFor)) {
+                double f = noiseScaleOverride / Math.max(0.001, p.noiseScaleX);
+                return new double[] {noiseScaleOverride, p.noiseScaleY * f, p.noiseScaleZ * f};
+            }
+        }
+        return new double[] {p.noiseScaleX, p.noiseScaleY, p.noiseScaleZ};
     }
 }

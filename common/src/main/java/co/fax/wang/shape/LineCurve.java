@@ -58,6 +58,52 @@ public final class LineCurve {
      */
     public record Sample(int seg, double t, double s, Vec3 pos, Vec3 tan, Vec3 n, Vec3 b) {}
 
+    /**
+     * How the line bends between its nodes. HANDLES is the cubic Bézier spline described above;
+     * the others work the bend out differently and ignore (or reuse part of) the stored handles:
+     * <ul>
+     *   <li>STRAIGHT — no bending at all;</li>
+     *   <li>SMOOTH — bends itself through every node (a Catmull-Rom spline), {@link #tightness}
+     *       saying how sharply it turns at each one;</li>
+     *   <li>ONE_HANDLE — one handle between each pair of nodes (quadratic pieces): a node's
+     *       {@code out} handle is that piece's control point, its {@code in} handle is unused;</li>
+     *   <li>PULLED — the middle nodes pull the line towards them without it touching them: one
+     *       Bézier through all the nodes (quadratic for 3, cubic for 4, quartic for 5, quintic for
+     *       6), and past 6 nodes a B-spline, which behaves the same way but stays controllable.</li>
+     * </ul>
+     */
+    public enum Mode {
+        HANDLES("Handles", "two handles per node"),
+        STRAIGHT("Straight", "no bending"),
+        SMOOTH("Smooth", "bends itself through every node"),
+        ONE_HANDLE("One handle", "one handle between each pair of nodes"),
+        PULLED("Pulled", "the middle nodes pull the line towards them");
+
+        private final String label, description;
+
+        Mode(String label, String description) {
+            this.label = label;
+            this.description = description;
+        }
+
+        public String label() { return label; }
+        public String description() { return description; }
+
+        /** The mode saved as {@code name}; anything unknown (or nothing) is HANDLES. */
+        public static Mode byName(String name) {
+            if (name != null) {
+                for (Mode m : values()) if (m.name().equals(name)) return m;
+            }
+            return HANDLES;
+        }
+    }
+
+    public Mode mode = Mode.HANDLES;
+    /** SMOOTH: 0 = loose, wide sweeps … 1 = tight, nearly straight between nodes. 0.5 is the usual curve. */
+    public double tightness = 0.5;
+    /** The most nodes PULLED treats as one Bézier (quintic); more than this and it is a B-spline. */
+    static final int MAX_BEZIER_NODES = 6;
+
     public final List<Node> nodes = new ArrayList<>();
 
     public LineCurve(Vec3 start, Vec3 end) {
@@ -70,6 +116,8 @@ public final class LineCurve {
     public LineCurve copy() {
         LineCurve c = new LineCurve();
         for (Node n : nodes) c.nodes.add(n.copy());
+        c.mode = mode;
+        c.tightness = tightness;
         return c;
     }
 
@@ -79,14 +127,120 @@ public final class LineCurve {
 
     /** Point on segment {@code seg} at local parameter {@code t} in [0, 1]. */
     public Vec3 point(int seg, double t) {
-        Node a = nodes.get(seg), b = nodes.get(seg + 1);
-        Vec3 p0 = a.p, p1 = a.p.add(a.out), p2 = b.p.add(b.in), p3 = b.p;
+        if (mode == Mode.PULLED) return pulled((seg + t) / Math.max(1, segments()));
+        Vec3[] c = cubic(seg);
         double u = 1 - t;
         double w0 = u * u * u, w1 = 3 * u * u * t, w2 = 3 * u * t * t, w3 = t * t * t;
         return new Vec3(
-                w0 * p0.x + w1 * p1.x + w2 * p2.x + w3 * p3.x,
-                w0 * p0.y + w1 * p1.y + w2 * p2.y + w3 * p3.y,
-                w0 * p0.z + w1 * p1.z + w2 * p2.z + w3 * p3.z);
+                w0 * c[0].x + w1 * c[1].x + w2 * c[2].x + w3 * c[3].x,
+                w0 * c[0].y + w1 * c[1].y + w2 * c[2].y + w3 * c[3].y,
+                w0 * c[0].z + w1 * c[1].z + w2 * c[2].z + w3 * c[3].z);
+    }
+
+    /**
+     * The four cubic control points of segment {@code seg}. Every mode with pieces between nodes
+     * reduces to these exactly (straight, quadratic and Catmull-Rom pieces are all cubics), so
+     * the rest of the line code never needs to know which mode drew them. Not for PULLED.
+     */
+    Vec3[] cubic(int seg) {
+        Node a = nodes.get(seg), b = nodes.get(seg + 1);
+        switch (mode) {
+            case STRAIGHT:
+                return new Vec3[] {a.p, a.p, b.p, b.p};
+            case SMOOTH: {
+                Vec3 ma = tangent(seg), mb = tangent(seg + 1);
+                return new Vec3[] {a.p, a.p.add(ma.scale(1 / 3.0)), b.p.subtract(mb.scale(1 / 3.0)), b.p};
+            }
+            case ONE_HANDLE: {
+                Vec3 q = a.p.add(a.out);
+                return new Vec3[] {a.p, lerp(a.p, q, 2 / 3.0), lerp(b.p, q, 2 / 3.0), b.p};
+            }
+            default:
+                return new Vec3[] {a.p, a.p.add(a.out), b.p.add(b.in), b.p};
+        }
+    }
+
+    /** SMOOTH: the velocity through node {@code i}, from its neighbours (one-sided at the ends). */
+    private Vec3 tangent(int i) {
+        int last = nodes.size() - 1;
+        Vec3 prev = nodes.get(Math.max(0, i - 1)).p, next = nodes.get(Math.min(last, i + 1)).p;
+        double k = i == 0 || i == last ? 1.0 : 0.5;
+        return next.subtract(prev).scale(k * 2 * (1 - Math.max(0, Math.min(1, tightness))));
+    }
+
+    /** PULLED: the point at {@code u} in [0, 1] along the whole line. */
+    private Vec3 pulled(double u) {
+        int n = nodes.size();
+        u = clamp01(u);
+        if (n <= MAX_BEZIER_NODES) {
+            // One Bézier of degree n-1 (de Casteljau).
+            Vec3[] p = new Vec3[n];
+            for (int i = 0; i < n; i++) p[i] = nodes.get(i).p;
+            for (int level = n - 1; level > 0; level--) {
+                for (int i = 0; i < level; i++) p[i] = lerp(p[i], p[i + 1], u);
+            }
+            return p[0];
+        }
+        // A uniform cubic B-spline, its ends repeated so it starts and stops on the end nodes.
+        int spans = n + 1;
+        double x = u * spans;
+        int k = Math.min(spans - 1, (int) Math.floor(x));
+        double t = x - k;
+        double it = 1 - t;
+        double b0 = it * it * it / 6, b1 = (3 * t * t * t - 6 * t * t + 4) / 6,
+                b2 = (-3 * t * t * t + 3 * t * t + 3 * t + 1) / 6, b3 = t * t * t / 6;
+        Vec3 c0 = padded(k), c1 = padded(k + 1), c2 = padded(k + 2), c3 = padded(k + 3);
+        return new Vec3(b0 * c0.x + b1 * c1.x + b2 * c2.x + b3 * c3.x,
+                b0 * c0.y + b1 * c1.y + b2 * c2.y + b3 * c3.y,
+                b0 * c0.z + b1 * c1.z + b2 * c2.z + b3 * c3.z);
+    }
+
+    /** The node list with two extra copies of each end (index 0 … n+3). */
+    private Vec3 padded(int i) {
+        return nodes.get(Math.max(0, Math.min(nodes.size() - 1, i - 2))).p;
+    }
+
+    /**
+     * Switch how the line bends. Going to ONE_HANDLE each piece keeps the handle that best
+     * matches the bend it had; the other modes leave the stored handles alone, so switching back
+     * to HANDLES returns the curve as it was.
+     */
+    public void setMode(Mode m) {
+        if (m == mode) return;
+        if (m == Mode.ONE_HANDLE && mode != Mode.PULLED) {
+            for (int i = 0; i < segments(); i++) {
+                Vec3[] c = cubic(i);
+                // The quadratic control closest to this cubic piece.
+                Vec3 q = c[1].scale(3).subtract(c[0]).add(c[2].scale(3)).subtract(c[3]).scale(0.25);
+                nodes.get(i).out = q.subtract(nodes.get(i).p);
+            }
+        } else if (m == Mode.ONE_HANDLE) {
+            for (int i = 0; i < segments(); i++) {
+                nodes.get(i).out = nodes.get(i + 1).p.subtract(nodes.get(i).p).scale(0.5);
+            }
+        }
+        mode = m;
+    }
+
+    /** True when {@link #toHandles} can keep the shape exactly (every mode but PULLED and HANDLES). */
+    public boolean canTurnIntoHandles() {
+        return mode == Mode.STRAIGHT || mode == Mode.SMOOTH || mode == Mode.ONE_HANDLE;
+    }
+
+    /** Keep the line's shape and make it a HANDLES curve: each node gets the handles that draw it. */
+    public void toHandles() {
+        if (!canTurnIntoHandles()) return;
+        Vec3[][] pieces = new Vec3[segments()][];
+        for (int i = 0; i < pieces.length; i++) pieces[i] = cubic(i);
+        for (Node n : nodes) {
+            n.in = Vec3.ZERO;
+            n.out = Vec3.ZERO;
+        }
+        for (int i = 0; i < pieces.length; i++) {
+            nodes.get(i).out = pieces[i][1].subtract(pieces[i][0]);
+            nodes.get(i + 1).in = pieces[i][2].subtract(pieces[i][3]);
+        }
+        mode = Mode.HANDLES;
     }
 
     /** Smoothstep: 0 → 0, 1 → 1, flat at both ends so values ease out of and into each node. */
@@ -113,9 +267,14 @@ public final class LineCurve {
 
     /** Rough segment length from its control polygon (upper bound of the arc length). */
     private double hullLength(int seg) {
-        Node a = nodes.get(seg), b = nodes.get(seg + 1);
-        Vec3 p1 = a.p.add(a.out), p2 = b.p.add(b.in);
-        return a.p.distanceTo(p1) + p1.distanceTo(p2) + p2.distanceTo(b.p);
+        if (mode == Mode.PULLED) {
+            // The whole control polygon bounds the whole curve; share it out evenly.
+            double total = 0;
+            for (int i = 0; i + 1 < nodes.size(); i++) total += nodes.get(i).p.distanceTo(nodes.get(i + 1).p);
+            return total / Math.max(1, segments());
+        }
+        Vec3[] c = cubic(seg);
+        return c[0].distanceTo(c[1]) + c[1].distanceTo(c[2]) + c[2].distanceTo(c[3]);
     }
 
     /**
@@ -226,6 +385,26 @@ public final class LineCurve {
     public int insertNode(int seg, double t) {
         Node a = nodes.get(seg), b = nodes.get(seg + 1);
         double r = radiusAt(seg, t), tw = twistAt(seg, t);
+        if (mode == Mode.ONE_HANDLE) {
+            // Split the quadratic piece: both halves keep the curve exactly.
+            Vec3 q = a.p.add(a.out);
+            Vec3 q0 = lerp(a.p, q, t), q1 = lerp(q, b.p, t);
+            Vec3 at = lerp(q0, q1, t);
+            a.out = q0.subtract(a.p);
+            Node n = new Node(at, Vec3.ZERO, q1.subtract(at));
+            n.r = r;
+            n.tw = tw;
+            nodes.add(seg + 1, n);
+            return seg + 1;
+        }
+        if (mode != Mode.HANDLES) {
+            // No handles to split: the new node goes where the line is (a self-bending line re-flows through it).
+            Node n = new Node(point(seg, t));
+            n.r = r;
+            n.tw = tw;
+            nodes.add(seg + 1, n);
+            return seg + 1;
+        }
         Vec3 p0 = a.p, p1 = a.p.add(a.out), p2 = b.p.add(b.in), p3 = b.p;
         Vec3 p01 = lerp(p0, p1, t), p12 = lerp(p1, p2, t), p23 = lerp(p2, p3, t);
         Vec3 p012 = lerp(p01, p12, t), p123 = lerp(p12, p23, t);

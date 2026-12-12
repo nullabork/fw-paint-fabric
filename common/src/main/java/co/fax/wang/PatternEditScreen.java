@@ -47,7 +47,8 @@ public class PatternEditScreen extends Screen {
     private static final int WHITE = 0xFFFFFFFF;
     private static final int RED = 0xFFFF5555;
     private static final int YELLOW = 0xFFFFE34D;
-    private static final int BAR_H = EditorChrome.H;
+    private static final int FRAME_Y = 0;           // the panel runs the full height of the screen
+    private static final int BAR_H = FRAME_Y + EditorChrome.H;
     private static final int LEFT_X = 10;
     private static final int COL_GAP = 12;
     private static final int HOVER_BG = 0x33FFFFFF;
@@ -70,6 +71,26 @@ public class PatternEditScreen extends Screen {
         DRAW("Draw", "LMB"), LINE("Line", "Shift"), FILL("Fill", "RMB"), PICK("Pick", "MMB"), ORIGIN("Origin", "Ctrl");
         final String label, key;
         Tool(String label, String key) { this.label = label; this.key = key; }
+    }
+
+    /** The mod's own font; hides the game's on purpose so every {@code this.font} here uses it. */
+    private final net.minecraft.client.gui.Font font = Ui.font();
+
+    /** The editor's two steps, down the rail: 0 draw (the ink list under the rail), 1 how it repeats. */
+    static int step;
+    private int fx, fw, cx, cw;                      // the panel and the content area
+    private final List<co.fax.wang.ui.FlatButton> footButtons = new ArrayList<>();
+    private static final int RAIL_ROW_H = 26;
+
+    private int railRowY(int i) { return COL_Y + 14 + i * (RAIL_ROW_H + 2); }
+    /** Where the ink list starts: under the rail's two lines. */
+    private int inkY() { return railRowY(2) + 8; }
+    private int footY() { return this.height - 23; }
+
+    private void setStep(int i) {
+        step = Math.max(0, Math.min(1, i));
+        scroll = 0;
+        rebuildWidgets();
     }
 
     private final Palette editing;   // working copy (width/height/tiling/variation/name/source)
@@ -170,36 +191,35 @@ public class PatternEditScreen extends Screen {
     // ---- layout ---------------------------------------------------------------------------------
 
     /**
-     * Three columns when they fit; on narrow screens the PREVIEW / HOW IT REPEATS column folds
-     * under INK. The canvas column takes whatever is left.
+     * The panel; the rail (and under it the ink list) down the left; the step's content beside
+     * it: the canvas (step 0) or how it repeats with the preview (step 1). The other step's parts
+     * are laid out off screen.
      */
     private void layout() {
-        int avail = this.width - 2 * LEFT_X;
-        int three = C1_MIN + C2_MIN + C3_MIN + 2 * COL_GAP;
-        if (avail >= three) {
-            int extra = avail - three;
-            c1w = C1_MIN + Math.min(C1_MAX - C1_MIN, extra / 4);
-            c3w = C3_MIN + Math.min(C3_MAX - C3_MIN, extra / 4);
-            c2w = Math.min(420, avail - c1w - c3w - 2 * COL_GAP);
-            int total = c1w + c2w + c3w + 2 * COL_GAP;
-            c1x = Math.max(LEFT_X, (this.width - total) / 2);
-            c2x = c1x + c1w + COL_GAP;
-            c3x = c2x + c2w + COL_GAP;
-            c3y = COL_Y;
+        fw = this.width; // the panel fills the screen
+        fx = (this.width - fw) / 2;
+        int total = fw - 24;
+        c1x = fx + 12;
+        c1w = Math.max(96, Math.min(140, total / 5));
+        cx = c1x + c1w + 12;
+        cw = total - c1w - 12;
+        if (step == 0) {
+            c2x = cx;
+            c2w = cw;
+            c3x = -10000;
+            c3w = 200;
         } else {
-            c1w = Math.max(C1_MIN, Math.min(C1_MAX, avail - C2_MIN - COL_GAP));
-            c2w = Math.max(140, avail - c1w - COL_GAP);
-            c1x = Math.max(LEFT_X, (this.width - (c1w + c2w + COL_GAP)) / 2);
-            c2x = c1x + c1w + COL_GAP;
-            c3x = c1x;
-            c3w = c1w;
-            c3y = -1; // under INK — set once that column is laid out
+            c2x = -10000;
+            c2w = 200;
+            c3x = cx;
+            c3w = Math.min(320, cw);
         }
-        listH = Math.max(90, Math.min(306, viewBottom() - listYBase() - 18));
-        if (c3y < 0) c3y = listYBase() + listH + 18;
+        c3y = COL_Y + 24;
+        listH = Math.max(54, viewBottom() - listYBase() - 6);
+        listH -= listH % ROW;
     }
 
-    private int pinYBase() { return COL_Y + Ui.SECTION_H + 10 + Ui.ROW_H + 4; }
+    private int pinYBase() { return inkY() + Ui.SECTION_H + 10 + Ui.ROW_H + 4; }
     private int listYBase() { return pinYBase() + ROW + 3; }
     private int listY() { return listYBase() - scroll; }
     private int visibleListRows() { return Math.max(1, listH / ROW); }
@@ -221,7 +241,7 @@ public class PatternEditScreen extends Screen {
         return Math.max(Math.max(inkBottom, canvasBottom), rightBottom);
     }
 
-    private int viewBottom() { return this.height - 4; }
+    private int viewBottom() { return this.height - 30; }
 
     private int maxScroll() { return Math.max(0, contentBottom() + 8 - viewBottom()); }
 
@@ -236,9 +256,23 @@ public class PatternEditScreen extends Screen {
         rebuildLeftRows();
         layout();
 
-        chrome.layout(this.font, this.width);
-        nameBox = new EditBox(this.font, chrome.nameX(), chrome.nameY(), chrome.nameW(), EditorChrome.NAME_H,
-                Component.literal("Name"));
+        chrome.layout(this.font, fx, FRAME_Y, fw);
+        nameBox = new EditBox(this.font, chrome.nameX() + 5, chrome.nameY() + 4, chrome.nameW() - 8,
+                EditorChrome.NAME_H - 6, Component.literal("Name"));
+        nameBox.setBordered(false);
+        footButtons.clear();
+        int fby = footY(), fright = cx + cw;
+        if (step > 0) {
+            int bw = this.font.width("‹ Back") + 16;
+            footButtons.add(new co.fax.wang.ui.FlatButton("‹ Back", co.fax.wang.ui.FlatButton.Style.PLAIN,
+                    () -> setStep(0)).setBounds(cx, fby, bw));
+        }
+        String next = step == 0 ? "Next: how it repeats" : "Save and use";
+        int nw = this.font.width(next) + 18;
+        footButtons.add(new co.fax.wang.ui.FlatButton(next, co.fax.wang.ui.FlatButton.Style.PRIMARY, () -> {
+            if (step == 0) setStep(1);
+            else save();
+        }).setBounds(fright - nw, fby, nw));
         nameBox.setHint(Component.literal("Untitled"));
         nameBox.setMaxLength(48);
         nameBox.setValue(nameDraft == null ? "" : nameDraft);
@@ -250,21 +284,22 @@ public class PatternEditScreen extends Screen {
         addRenderableWidget(nameBox);
 
         // INK.
-        int y = COL_Y + Ui.SECTION_H;
+        int y = inkY() + Ui.SECTION_H;
         captions.add(new Caption(c1x, y, c1w, () -> "Blocks from", false));
-        sourceSeg = seg(List.of("Hotbar", "Inventory", "Both"), editing.source.ordinal(), c1x, y + 10, c1w, i -> {
+        sourceSeg = seg(fit(c1w, List.of("Hotbar", "Inventory", "Both"), List.of("Bar", "Inv", "Both")),
+                editing.source.ordinal(), c1x, y + 10, c1w, i -> {
             editing.source = GradientSource.values()[i];
             dirty = true;
             rebuildLeftRows();
             leftScroll = Math.min(leftScroll, maxListScroll());
         });
-        sectionHelp(c1x, c1w, COL_Y, () -> "The ink is what the canvas draws with. Blocks from picks where the "
+        sectionHelp(c1x, c1w, inkY(), () -> "The ink is what the canvas draws with. Blocks from picks where the "
                 + "list's blocks (and the blocks painting uses) come from: hotbar, inventory, or both. "
                 + "Left-click a block to pick it as the ink, or the Eraser to clear cells. Cells whose "
                 + "block isn't in Blocks from get a red outline.");
 
         // CANVAS: tool bar, then Size W × H and Clear (same row when there's room).
-        toolY = COL_Y + Ui.SECTION_H;
+        toolY = COL_Y + 24;
         int toolsW = 0;
         for (Tool t : Tool.values()) toolsW += toolW(t) + 3;
         int boxW = 22;
@@ -285,7 +320,7 @@ public class PatternEditScreen extends Screen {
         addScrolled(widthBox);
         addScrolled(heightBox);
         clearX = c2x + c2w - clearW;
-        sectionHelp(c2x, c2w, COL_Y, () -> "Pick a tool for plain left-click: Draw (drag to paint cells; "
+        sectionHelp(c2x, c2w, COL_Y + 2, () -> "Pick a tool for plain left-click: Draw (drag to paint cells; "
                 + "starting on a cell that already holds the ink erases that ink instead), Line (straight or "
                 + "45°, locks in on release), Fill (the matching region), Pick (take a cell's block as the "
                 + "ink), Origin (where placement starts, one per grid). The shortcuts work from any tool: "
@@ -300,8 +335,9 @@ public class PatternEditScreen extends Screen {
         int rx = c3x, rw = c3w;
         sectionHelp(rx, rw - 18, c3y, () -> "The pattern as it paints: a wall one block thick, with the "
                 + "variation rolled. ⛶ enlarges it; Esc closes.");
-        addScrolled(Button.builder(Component.literal("⛶"), b -> previewExpanded = true)
-                .bounds(rx + rw - 16, c3y - 3, 16, 13).build());
+        int ew = this.font.width("Expand") + 14;
+        expandBtn = new co.fax.wang.ui.FlatButton("Expand", co.fax.wang.ui.FlatButton.Style.PLAIN,
+                () -> previewExpanded = true).setBounds(rx + rw - ew - 14, c3y - 5, ew);
         previewYBase = c3y + Ui.SECTION_H;
         previewH = Math.max(80, Math.min(160, rw * 2 / 3));
         repeatsY = previewYBase + previewH + 10;
@@ -338,7 +374,15 @@ public class PatternEditScreen extends Screen {
             editing.variationWindow = i;
             dirty = true;
         });
-        addScrolled(new ChanceSlider(rx + half + 4, y, rw - half - 4));
+        chance = new co.fax.wang.ui.ValueSlider("How often", editing.variationChance / 100.0,
+                v -> ((int) Math.round(v * 100)) + "%",
+                v -> {
+                    editing.variationChance = (int) Math.round(v * 100);
+                    dirty = true;
+                }, () -> {});
+        chanceX = rx + half + 6;
+        chanceBaseY = y;
+        chanceW = rw - half - 6;
         captions.add(new Caption(rx, y + 22, rw, () -> editing.variationWindow == 0 || editing.variationChance == 0
                 ? "Variation off: cells place the block you drew"
                 : "Variation: " + editing.variationChance + "% swap to a colour ±" + editing.variationWindow
@@ -407,8 +451,13 @@ public class PatternEditScreen extends Screen {
         }
     }
 
+    private co.fax.wang.ui.ValueSlider chance;
+    private int chanceX, chanceBaseY, chanceW;
+    private co.fax.wang.ui.FlatButton expandBtn;
+
     private EditBox sizeBox(int x, int y, int w, int initial, java.util.function.IntConsumer apply) {
-        EditBox box = new EditBox(this.font, x, y, w, 16, Component.literal("size"));
+        EditBox box = new EditBox(this.font, x + 5, y + 4, w - 8, 10, Component.literal("size"));
+        box.setBordered(false);
         box.setMaxLength(2);
         box.setValue(String.valueOf(initial));
         // (EditBox has no input filter — the responder only applies clean 1–32 parses.)
@@ -432,7 +481,7 @@ public class PatternEditScreen extends Screen {
         for (ScrolledWidget s : scrolledWidgets) {
             int y = s.baseY() - scroll;
             s.widget().setY(y);
-            s.widget().visible = y >= BAR_H + 2 && y + s.widget().getHeight() <= viewBottom();
+            s.widget().setVisible(y >= BAR_H + 2 && y + s.widget().getHeight() <= viewBottom());
         }
     }
 
@@ -513,6 +562,19 @@ public class PatternEditScreen extends Screen {
     public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
         double mx = event.x(), my = event.y();
         if (pendingExit != null) return handleDiscardClick(mx, my, event.button());
+        if (!previewExpanded && !confirmClear && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            for (int i = 0; i < 2; i++) {
+                if (Ui.inside(mx, my, c1x, railRowY(i), c1w, RAIL_ROW_H)) {
+                    setStep(i);
+                    return true;
+                }
+            }
+            for (co.fax.wang.ui.FlatButton b : List.copyOf(footButtons)) if (b.click(mx, my)) return true;
+            if (step == 1 && my > BAR_H) {
+                if (expandBtn != null && expandBtn.click(mx, my)) return true;
+                if (chance != null && chance.click(mx, my)) return true;
+            }
+        }
         if (previewExpanded) {
             if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && inCloseX(mx, my)) previewExpanded = false;
             return true; // the editor beneath is covered — swallow everything
@@ -714,6 +776,7 @@ public class PatternEditScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
+        if (chance != null && chance.drag(event.x())) return true;
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && lineActive) {
             int[] c = clampedCellAt(event.x(), event.y());
             lineU1 = c[0];
@@ -730,6 +793,7 @@ public class PatternEditScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
+        if (chance != null && chance.release()) return true;
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && lineActive) {
             // Commit: the line overwrites whatever it crosses with the ink.
             for (int[] c : lineCells()) {
@@ -904,14 +968,18 @@ public class PatternEditScreen extends Screen {
     // ---- rendering ------------------------------------------------------------------------------
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mouseX = g.mouseX(), mouseY = g.mouseY();
         // The bar goes down first so the name box (a widget) draws over it.
         g.fill(0, 0, this.width, this.height, Ui.BACKDROP);
+        g.fill(fx, 0, fx + fw, this.height, Ui.PANEL_BG);
         chrome.render(g, this.font, mouseX, mouseY, dirty, nameError);
-        super.extractRenderState(g, mouseX, mouseY, partialTick);
+        super.extractRenderState(g);
         boolean modal = pendingExit != null || confirmClear || previewExpanded;
         int mx = modal ? -1 : mouseX, my = modal ? -1 : mouseY;
-        g.enableScissor(0, BAR_H + 1, this.width, viewBottom());
+        renderRail(g, mx, my);
+        for (co.fax.wang.ui.FlatButton b : footButtons) b.render(g, this.font, mx, my);
+        g.enableScissor(fx, BAR_H + 1, fx + fw, viewBottom());
         renderSections(g);
         renderCaptions(g);
         renderParts(g, mx, my);
@@ -929,19 +997,42 @@ public class PatternEditScreen extends Screen {
         if (pendingExit != null) renderDiscardConfirm(g, mouseX, mouseY);
     }
 
+    /** The two steps down the left: a small label over what the step is set to. */
+    private void renderRail(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        Ui.text(g, this.font, "THIS PATTERN", c1x, COL_Y + 2, Ui.DIM);
+        for (int i = 0; i < 2; i++) {
+            int y = railRowY(i);
+            if (step == i) Ui.selected(g, c1x, y, c1w, RAIL_ROW_H, Ui.ACCENT_USING);
+            else if (Ui.inside(mouseX, mouseY, c1x, y, c1w, RAIL_ROW_H)) g.fill(c1x, y, c1x + c1w, y + RAIL_ROW_H, Ui.HOVER);
+            Ui.text(g, this.font, (i + 1) + " · " + (i == 0 ? "Draw" : "Repeat"), c1x + 7, y + 3, Ui.ACCENT_USING);
+            String value = i == 0 ? editing.width + " × " + editing.height : "Tile: " + editing.tiling.label();
+            Ui.text(g, this.font, "§l" + this.font.plainSubstrByWidth(value, c1w - 26), c1x + 7,
+                    y + 5 + this.font.lineHeight, Ui.TEXT);
+            if (i < 1) g.fill(c1x, y + RAIL_ROW_H + 1, c1x + c1w, y + RAIL_ROW_H + 2, Ui.LINE);
+        }
+        int dx = c1x + c1w + 6;
+        g.fill(dx, BAR_H + 1, dx + 1, this.height, Ui.LINE);
+    }
+
     private void renderSections(GuiGraphicsExtractor g) {
-        EditorChrome.section(g, this.font, c1x, COL_Y - scroll, c1w, null, "Ink", null, 14);
-        // The canvas heading's note names the current ink.
-        String ink = eraserSelected ? "ink: Eraser"
-                : selectedId.isEmpty() ? "pick an ink" : "ink: " + selectedStack.getHoverName().getString();
-        EditorChrome.section(g, this.font, c2x, COL_Y - scroll, c2w, null, "Canvas", ink, 14);
-        EditorChrome.section(g, this.font, c3x, c3y - scroll, c3w, null, "Preview", null, 34);
-        EditorChrome.section(g, this.font, c3x, repeatsY - scroll, c3w, null, "How it repeats", null, 14);
+        EditorChrome.section(g, this.font, c1x, inkY() - scroll, c1w, null, "Ink", null, 14);
+        if (step == 0) {
+            Ui.title(g, this.font, "Draw the pattern", cx, COL_Y - scroll, Ui.TEXT);
+            // The note beside the heading names the current ink.
+            String ink = eraserSelected ? "ink: Eraser"
+                    : selectedId.isEmpty() ? "pick an ink" : "ink: " + selectedStack.getHoverName().getString();
+            int tx = cx + Ui.titleWidth(this.font, "Draw the pattern") + 8;
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(ink, cx + cw - 16 - tx), tx, COL_Y + 5 - scroll, Ui.HINT);
+        } else {
+            Ui.title(g, this.font, "How does it repeat?", cx, COL_Y - scroll, Ui.TEXT);
+            EditorChrome.section(g, this.font, c3x, c3y - scroll, c3w, null, "Preview", null, 34);
+            EditorChrome.section(g, this.font, c3x, repeatsY - scroll, c3w, null, "How it repeats", null, 14);
+        }
     }
 
     private void renderCaptions(GuiGraphicsExtractor g) {
         for (Caption c : captions) {
-            g.text(this.font, this.font.plainSubstrByWidth(c.text().get(), c.w()), c.x(), c.baseY() - scroll,
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(c.text().get(), c.w()), c.x(), c.baseY() - scroll,
                     c.hint() ? Ui.HINT : Ui.TEXT);
         }
     }
@@ -955,6 +1046,8 @@ public class PatternEditScreen extends Screen {
             r.seg().setBounds(r.x(), r.baseY() - scroll, r.w());
             r.seg().render(g, this.font, mouseX, mouseY);
         }
+        if (chance != null) chance.setBounds(chanceX, chanceBaseY - scroll, chanceW).render(g, this.font, mouseX, mouseY);
+        if (expandBtn != null && step == 1) expandBtn.render(g, this.font, mouseX, mouseY);
     }
 
     /** Tool buttons (name over its shortcut; the chosen one blue), Size label, red Clear. */
@@ -965,16 +1058,19 @@ public class PatternEditScreen extends Screen {
         for (int i = 0; i < all.length; i++) {
             int x = xs[i * 2], w = xs[i * 2 + 1];
             boolean on = all[i] == tool;
-            if (on) g.fill(x, ty, x + w, ty + 22, Ui.SELECTED_FILL);
-            else if (Ui.inside(mouseX, mouseY, x, ty, w, 22)) g.fill(x, ty, x + w, ty + 22, Ui.HOVER);
-            Ui.outline(g, x, ty, w, 22, on ? Ui.SELECTED : Ui.LINE);
-            g.text(this.font, all[i].label, x + (w - this.font.width(all[i].label)) / 2, ty + 3, Ui.TEXT);
-            g.text(this.font, all[i].key, x + (w - this.font.width(all[i].key)) / 2, ty + 12, Ui.HINT);
+            if (on) Ui.selected(g, x, ty, w, 22, Ui.ACCENT_USING);
+            else Ui.card(g, x, ty, w, 22, Ui.inside(mouseX, mouseY, x, ty, w, 22));
+            Ui.text(g, this.font, all[i].label, x + (w - this.font.width(all[i].label)) / 2, ty + 3, Ui.TEXT);
+            Ui.text(g, this.font, all[i].key, x + (w - this.font.width(all[i].key)) / 2, ty + 12, Ui.HINT);
         }
         int sy = sizeRowY - scroll;
-        g.text(this.font, "Size", widthBox.getX() - this.font.width("Size "), sy + 4, Ui.TEXT);
-        g.text(this.font, "×", widthBox.getX() + widthBox.getWidth() + (this.font.width(" × ") - this.font.width("×")) / 2,
-                sy + 4, Ui.HINT);
+        // The two size boxes are borderless text boxes inside these wells.
+        for (EditBox box : new EditBox[] {widthBox, heightBox}) {
+            if (box.isVisible()) Ui.roundOutline(g, box.getX() - 5, sy, box.getWidth() + 8, 16, 3, Ui.BORDER, Ui.WELL);
+        }
+        Ui.text(g, this.font, "Size", widthBox.getX() - 5 - this.font.width("Size "), sy + 4, Ui.TEXT);
+        Ui.text(g, this.font, "×", widthBox.getX() + widthBox.getWidth() + 3
+                        + (this.font.width(" × ") - this.font.width("×")) / 2, sy + 4, Ui.HINT);
         EditorChrome.plainButton(g, this.font, clearX, sy, clearW, 16, "Clear", Ui.MISSING, mouseX, mouseY);
     }
 
@@ -983,7 +1079,7 @@ public class PatternEditScreen extends Screen {
         g.nextStratum();
         g.fill(0, 0, this.width, this.height, 0xD0000000);
         if (!anyCells()) {
-            g.text(this.font, "Draw cells to preview", this.width / 2 - 60, this.height / 2, YELLOW);
+            Ui.text(g, this.font, "Draw cells to preview", this.width / 2 - 60, this.height / 2, YELLOW);
         } else {
             float wPx = editing.width * ISO_X + 16,
                     hPx = editing.width * ISO_DOWN + editing.height * ISO_UP + 16;
@@ -997,7 +1093,7 @@ public class PatternEditScreen extends Screen {
         g.pose().translate(bx + (CLOSE_X_SIZE - 2f * this.font.width("✗")) / 2f,
                 10 + (CLOSE_X_SIZE - 2f * this.font.lineHeight) / 2f);
         g.pose().scale(2f, 2f);
-        g.text(this.font, "✗", 0, 0, hover ? YELLOW : WHITE);
+        Ui.text(g, this.font, "✗", 0, 0, hover ? YELLOW : WHITE);
         g.pose().popMatrix();
     }
 
@@ -1013,13 +1109,13 @@ public class PatternEditScreen extends Screen {
         g.fill(b[0], b[1], b[0] + b[2], b[1] + b[3], 0xF0202020);
         UiIcons.outline(g, b[0], b[1], b[2], b[3], WHITE);
         String msg = "Clear the whole grid?";
-        g.text(this.font, msg, b[0] + (b[2] - this.font.width(msg)) / 2, b[1] + 10, WHITE);
+        Ui.text(g, this.font, msg, b[0] + (b[2] - this.font.width(msg)) / 2, b[1] + 10, WHITE);
         for (boolean yes : new boolean[]{true, false}) {
             int[] r = confirmBtn(yes);
             boolean hover = inRect(r, mouseX, mouseY);
             g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], hover ? 0x60FFFFFF : 0x30FFFFFF);
             String label = yes ? "Clear" : "Cancel";
-            g.text(this.font, label, r[0] + (r[2] - this.font.width(label)) / 2, r[1] + 5,
+            Ui.text(g, this.font, label, r[0] + (r[2] - this.font.width(label)) / 2, r[1] + 5,
                     yes ? RED : WHITE);
         }
     }
@@ -1040,20 +1136,15 @@ public class PatternEditScreen extends Screen {
         // The pinned eraser row.
         int py = pinYBase() - scroll;
         boolean eHover = Ui.inside(mouseX, mouseY, cx, py, lw, ROW - 1);
-        if (eraserSelected) g.fill(cx, py, cx + lw, py + ROW - 1, Ui.SELECTED_FILL);
-        else if (eHover) g.fill(cx + 1, py, cx + lw - 1, py + ROW - 1, HOVER_BG);
-        if (eraserSelected) Ui.outline(g, cx, py, lw, ROW - 1, Ui.SELECTED);
-        else EditorChrome.dashedOutline(g, cx, py, lw, ROW - 1, 0xFF8A8A8A);
+        if (eraserSelected) Ui.selected(g, cx, py, lw, ROW - 1, Ui.ACCENT_USING);
+        else Ui.card(g, cx, py, lw, ROW - 1, eHover);
         drawEraserIcon(g, cx + 2, py);
-        g.text(this.font, this.font.plainSubstrByWidth("Eraser — clear cells", lw - 26), cx + 21, py + 4,
-                eraserSelected ? WHITE : 0xFFC8C8C8);
+        Ui.text(g, this.font, this.font.plainSubstrByWidth("Eraser", lw - 26), cx + 21, py + 4, Ui.TEXT);
 
         int ly = listY();
-        g.fill(cx, ly, cx + lw, ly + listH, 0x90000000);
-        UiIcons.outline(g, cx, ly, lw, listH, 0xA0FFFFFF);
         g.enableScissor(cx, Math.max(BAR_H + 1, ly), cx + lw, Math.min(viewBottom(), ly + listH));
         if (leftRows.isEmpty()) {
-            g.text(this.font, this.font.plainSubstrByWidth("No blocks in " + editing.source.displayName(), lw - 8),
+            Ui.text(g, this.font, this.font.plainSubstrByWidth("No blocks in " + editing.source.displayName(), lw - 8),
                     cx + 4, ly + 5, Ui.HINT);
         }
         for (int i = leftScroll; i < leftRows.size(); i++) {
@@ -1062,12 +1153,11 @@ public class PatternEditScreen extends Screen {
             boolean hover = mouseX >= cx && mouseX <= cx + lw && mouseY >= ry && mouseY < ry + ROW;
             LRow row = leftRows.get(i);
             boolean sel = !eraserSelected && row.id().equals(selectedId);
-            if (sel) g.fill(cx + 1, ry, cx + lw - 1, ry + ROW, Ui.SELECTED_FILL);
-            else if (hover) g.fill(cx + 1, ry, cx + lw - 1, ry + ROW, HOVER_BG);
-            if (sel) Ui.outline(g, cx + 1, ry, lw - 2, ROW, Ui.SELECTED);
-            g.item(row.stack(), cx + 2, ry + 1);
-            g.text(this.font, this.font.plainSubstrByWidth(row.name(), lw - 26),
-                    cx + 21, ry + 5, sel ? WHITE : 0xFFE0E0E0);
+            if (sel) Ui.selected(g, cx, ry, lw, ROW - 1, Ui.ACCENT_USING);
+            else Ui.card(g, cx, ry, lw, ROW - 1, hover);
+            g.item(row.stack(), cx + 3, ry);
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(row.name(), lw - 26),
+                    cx + 22, ry + 5, sel ? Ui.TEXT : Ui.HINT);
         }
         g.disableScissor();
         int maxLeft = maxListScroll();
@@ -1078,7 +1168,7 @@ public class PatternEditScreen extends Screen {
             g.fill(trackX, ly + 1, trackX + 2, ly + listH - 1, 0x30FFFFFF);
             g.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, 0x90FFFFFF);
         }
-        Ui.hint(g, this.font, cx, ly + listH + 4, lw, "LMB pick the ink");
+        Ui.hint(g, this.font, cx, ly + listH + 4, lw, "Click a block to draw with it");
     }
 
     private void renderCanvas(GuiGraphicsExtractor g, int mouseX, int mouseY) {
@@ -1087,7 +1177,7 @@ public class PatternEditScreen extends Screen {
         int w = canvasW(), h = canvasH();
 
         String start = editing.startAtBottom ? "END" : "START";
-        g.text(this.font, start, cxs + (w - this.font.width(start)) / 2, cys - 10, Ui.HINT);
+        Ui.text(g, this.font, start, cxs + (w - this.font.width(start)) / 2, cys - 10, Ui.HINT);
         g.fill(cxs - 1, cys - 1, cxs + w + 1, cys + h + 1, 0x90000000);
         UiIcons.outline(g, cxs - 1, cys - 1, w + 2, h + 2, 0xA0FFFFFF);
         for (int v = 0; v < editing.height; v++) {
@@ -1137,12 +1227,12 @@ public class PatternEditScreen extends Screen {
             UiIcons.outline(g, x0, y0, px, px, 0xC0FFFFFF);
         }
         String end = editing.startAtBottom ? "START" : "END";
-        g.text(this.font, end, cxs + (w - this.font.width(end)) / 2, cys + h + 4, Ui.HINT);
+        Ui.text(g, this.font, end, cxs + (w - this.font.width(end)) / 2, cys + h + 4, Ui.HINT);
         // The shortcut key (grey), wrapped to the column.
         int hy = cys + h + 16;
         for (String line : wrap("Any tool: Shift line · RMB fill · MMB pick · Ctrl origin · "
                 + "LMB on the same ink erases", c2w)) {
-            g.text(this.font, line, c2x, hy, Ui.HINT);
+            Ui.text(g, this.font, line, c2x, hy, Ui.HINT);
             hy += 11;
         }
     }
@@ -1161,7 +1251,7 @@ public class PatternEditScreen extends Screen {
         UiIcons.outline(g, x, y, w, h, Ui.LINE);
         if (!anyCells()) {
             String s = "Draw cells to preview";
-            g.text(this.font, this.font.plainSubstrByWidth(s, w - 8),
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(s, w - 8),
                     x + Math.max(4, (w - this.font.width(s)) / 2), y + h / 2 - 4, YELLOW);
             return;
         }
@@ -1277,7 +1367,7 @@ public class PatternEditScreen extends Screen {
         g.fill(x, y, x + w + 8, y + h, 0xF0101010);
         UiIcons.outline(g, x, y, w + 8, h, 0x80FFE34D);
         for (int i = 0; i < lines.size(); i++) {
-            g.text(this.font, lines.get(i), x + 4, y + 4 + i * 10, YELLOW);
+            Ui.text(g, this.font, lines.get(i), x + 4, y + 4 + i * 10, YELLOW);
         }
     }
 
@@ -1304,13 +1394,13 @@ public class PatternEditScreen extends Screen {
         g.fill(b[0], b[1], b[0] + b[2], b[1] + b[3], 0xF0202020);
         UiIcons.outline(g, b[0], b[1], b[2], b[3], WHITE);
         String msg = "Discard unsaved changes?";
-        g.text(this.font, msg, b[0] + (b[2] - this.font.width(msg)) / 2, b[1] + 10, WHITE);
+        Ui.text(g, this.font, msg, b[0] + (b[2] - this.font.width(msg)) / 2, b[1] + 10, WHITE);
         for (boolean discard : new boolean[]{true, false}) {
             int[] r = confirmBtn(discard);
             boolean hover = inRect(r, mouseX, mouseY);
             g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], hover ? 0x60FFFFFF : 0x30FFFFFF);
             String label = discard ? "Discard" : "Keep editing";
-            g.text(this.font, label, r[0] + (r[2] - this.font.width(label)) / 2, r[1] + 5,
+            Ui.text(g, this.font, label, r[0] + (r[2] - this.font.width(label)) / 2, r[1] + 5,
                     discard ? RED : WHITE);
         }
     }

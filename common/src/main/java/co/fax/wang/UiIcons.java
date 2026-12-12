@@ -1,5 +1,6 @@
 package co.fax.wang;
 
+import co.fax.wang.ui.Ui;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /** Tiny shared pixel-art UI glyphs used by the FW Paint screens. */

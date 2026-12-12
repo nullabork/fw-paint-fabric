@@ -52,16 +52,16 @@ public final class Toggle {
         int h = height(font);
         if (Ui.inside(mouseX, mouseY, x, y, w, h)) g.fill(x - 2, y, x + w + 2, y + h, Ui.HOVER);
         int ty = y + (Ui.ROW_H - font.lineHeight) / 2 + 1;
-        g.text(font, label, x, ty, live ? Ui.TEXT : Ui.DIM);
+        Ui.text(g, font, label, x, ty, live ? Ui.TEXT : Ui.DIM);
         if (session) Ui.sessionDot(g, x + font.width(label) + 4, ty + 2);
         if (note != null && !note.isEmpty()) {
-            g.text(font, font.plainSubstrByWidth(note, w - SWITCH_W - 6), x, ty + font.lineHeight + 1,
+            Ui.text(g, font, font.plainSubstrByWidth(note, w - SWITCH_W - 6), x, ty + font.lineHeight + 1,
                     live ? Ui.HINT : Ui.DIM);
         }
         int sx = x + w - SWITCH_W, sy = y + (Ui.ROW_H - SWITCH_H) / 2;
-        g.fill(sx, sy, sx + SWITCH_W, sy + SWITCH_H, on ? (live ? 0xFF3D6FD9 : 0xFF3A4A6A) : Ui.LINE);
-        int kx = on ? sx + SWITCH_W - SWITCH_H + 1 : sx + 1;
-        g.fill(kx, sy + 1, kx + SWITCH_H - 2, sy + SWITCH_H - 1, live ? 0xFFFFFFFF : 0xFFB0B0B0);
+        Ui.roundRect(g, sx, sy, SWITCH_W, SWITCH_H, 5, on ? (live ? Ui.SELECTED : 0xFF3F5478) : Ui.BORDER);
+        int kx = on ? sx + SWITCH_W - 8 : sx + 2;
+        Ui.roundRect(g, kx, sy + 2, 6, 6, 3, on ? Ui.ON_SELECTED : live ? Ui.KNOB : Ui.DIM);
     }
 
     public boolean click(double mx, double my, Font font) {

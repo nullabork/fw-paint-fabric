@@ -14,7 +14,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
-import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
+import net.neoforged.neoforge.client.event.RegisterHudLayersEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent;
 
@@ -91,9 +91,9 @@ public class GradientNeoForge {
     }
 
     @SubscribeEvent
-    static void onRegisterGuiLayers(RegisterGuiLayersEvent event) {
+    static void onRegisterHudLayers(RegisterHudLayersEvent event) {
         event.registerAboveAll(
                 Identifier.fromNamespaceAndPath(Gradient.MOD_ID, "mode_status"),
-                (g, deltaTracker) -> HudOverlay.render(g));
+                HudOverlay::render);
     }
 }

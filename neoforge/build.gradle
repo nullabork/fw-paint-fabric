@@ -16,6 +16,11 @@ neoForge {
     runs {
         client {
             client()
+            // Dev only: game arguments for this run, ';' between them (runClient takes no --args
+            // here), e.g. -PclientArgs="--quickPlaySingleplayer;New World;--width;1640".
+            if (project.hasProperty('clientArgs')) {
+                programArguments.addAll(project.property('clientArgs').toString().split(';'))
+            }
         }
     }
 

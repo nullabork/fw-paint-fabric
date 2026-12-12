@@ -42,18 +42,17 @@ public final class Segmented {
 
     public void render(GuiGraphicsExtractor g, Font font, int mouseX, int mouseY) {
         int n = labels.size();
+        Ui.roundRect(g, x, y, w, h, 3, Ui.CARD);
         for (int i = 0; i < n; i++) {
             int cx = cellX(i), cw = cellX(i + 1) - cx;
             boolean on = i == selected;
             boolean hover = enabled && Ui.inside(mouseX, mouseY, cx, y, cw, h);
-            if (on) g.fill(cx, y, cx + cw, y + h, enabled ? 0xFF3D6FD9 : 0xFF3A3A3A);
-            else if (hover) g.fill(cx, y, cx + cw, y + h, Ui.HOVER);
-            if (i > 0 && !on && i - 1 != selected) g.fill(cx, y + 3, cx + 1, y + h - 3, Ui.LINE);
+            if (on) Ui.roundRect(g, cx + 1, y + 1, cw - 2, h - 2, 2, enabled ? Ui.SELECTED : Ui.BORDER);
+            else if (hover) Ui.roundRect(g, cx + 1, y + 1, cw - 2, h - 2, 2, Ui.CARD_HOVER);
             String label = font.plainSubstrByWidth(labels.get(i), cw - 4);
-            int color = !enabled ? Ui.DIM : on ? 0xFFFFFFFF : Ui.TEXT;
-            g.text(font, label, cx + (cw - font.width(label)) / 2, y + (h - font.lineHeight) / 2 + 1, color);
+            int color = !enabled ? (on ? Ui.TEXT : Ui.DIM) : on ? Ui.ON_SELECTED : Ui.HINT;
+            Ui.text(g, font, label, cx + (cw - font.width(label)) / 2, y + (h - font.lineHeight) / 2 + 1, color);
         }
-        Ui.outline(g, x, y, w, h, enabled ? Ui.BORDER : Ui.LINE);
     }
 
     /** The choice under the mouse, or -1 when it is off the switch (help popups describe that one). */

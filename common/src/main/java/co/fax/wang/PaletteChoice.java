@@ -387,8 +387,8 @@ public final class PaletteChoice {
     public static int noiseSlot(LocalPlayer player, Prepared p, Ramp r, int x, int y, int z) {
         if (r.steps() == 0) return -1;
         Palette pal = p.palette;
-        double t = Noise.sample(pal.noiseType, x, y, z, noiseSeedLong(pal),
-                pal.noiseScaleX, pal.noiseScaleY, pal.noiseScaleZ);
+        double[] sc = Gradient.noiseScales(pal);
+        double t = Noise.sample(pal.noiseType, x, y, z, noiseSeedLong(pal), sc[0], sc[1], sc[2]);
         int idx = PaletteMath.indexFor(PaletteMath.curved(pal.curve, t), wobbled(p, r, r));
         if (pal.chaos > 0 && RANDOM.nextDouble() < pal.chaos) {
             idx = Math.max(0, Math.min(r.steps() - 1, RANDOM.nextBoolean() ? idx - 1 : idx + 1));

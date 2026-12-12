@@ -10,9 +10,12 @@ import co.fax.wang.palette.PaletteSegment;
 import co.fax.wang.palette.PaletteStore;
 import co.fax.wang.palette.SizingMode;
 import co.fax.wang.ui.EditorChrome;
+import co.fax.wang.ui.FlatButton;
 import co.fax.wang.ui.Segmented;
 import co.fax.wang.ui.Toggle;
 import co.fax.wang.ui.Ui;
+import co.fax.wang.ui.ValueSlider;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -41,13 +44,12 @@ import java.util.function.Supplier;
 
 /**
  * The palette editor — its own screen under the shared editor bar ({@code ‹ Paint / PALETTE
- * [name] … Cancel Save}); no main tab bar. Columns left → right in working order (everything
- * below the bar scrolls as one page): 1 PICK BLOCKS (Blocks from switch, pinned Auto rows, the
- * colour-sorted source list — double-click or drag blocks into the strip, right-click bans a
- * block from Auto) · 2 ARRANGE (the segment strip START → END, labels on the right, stop handles
- * on the left, drag to reorder, drag out sideways to remove) · 3 HOW IT BLENDS (Order / Curve /
- * Sizing switches, the sliders, and the collapsible NOISE group) · PREVIEW (one preview, As
- * gradient | As noise, expandable). Narrow screens fold the right columns under the left ones.
+ * [name] … Cancel Save}); no main tab bar. Three steps on a rail down the left: 1 BLOCKS (the
+ * Blocks from switch and block tiles on top — click or drag one into the bar, right-click bans it
+ * from Auto; the palette bar with each block's share, its stops dragged to resize and blocks
+ * dragged to reorder or off to remove; then Order, Even shares and Curve, which all set the
+ * shares) · 2 BLEND (Sizing, Variation, Chaos and Step length beside the gradient preview) ·
+ * 3 NOISE (Type, Scale and Seed beside the noise preview).
  */
 public class PaletteEditScreen extends Screen {
 
@@ -55,7 +57,8 @@ public class PaletteEditScreen extends Screen {
     private static final int GREY = Ui.HINT;
     private static final int RED = 0xFFFF5555;
     private static final int YELLOW = 0xFFFFE34D;
-    private static final int BAR_H = EditorChrome.H;
+    private static final int FRAME_Y = 0;           // the panel runs the full height of the screen
+    private static final int BAR_H = FRAME_Y + EditorChrome.H;
     private static final int LEFT_X = 10;
     private static final int COL_GAP = 12;
     private static final int HOVER_BG = 0x33FFFFFF;
@@ -72,6 +75,9 @@ public class PaletteEditScreen extends Screen {
     // ARRANGE column: stop handles left of the strip, labels to its right.
     private static final int HANDLE_W = 12;
     private static final int STRIP_W = 36;
+    /** The palette bar's height (it runs left to right, START to END). */
+    private static final int STRIP_H = 46;
+    private static final int TILE = 20, TILE_GAP = 3;
     private static final int LABEL_W = 84;
     private static final int RIGHT_W = HANDLE_W + STRIP_W + 4 + LABEL_W;
 
@@ -87,6 +93,23 @@ public class PaletteEditScreen extends Screen {
             {PaletteOrder.COLOR_ASC, PaletteOrder.COLOR_DESC, PaletteOrder.BRIGHTNESS_ASC, PaletteOrder.BRIGHTNESS_DESC};
     private static final CurveFunction[] CURVES =
             {CurveFunction.LINEAR, CurveFunction.EASE_IN, CurveFunction.EASE_OUT, CurveFunction.EASE_IN_OUT, CurveFunction.STEP};
+
+    /** The mod's own font; hides the game's on purpose so every {@code this.font} here uses it. */
+    private final Font font = Ui.font();
+
+    /**
+     * The editor's three steps, down the rail: 0 blocks, order and share (the tiles on top, the
+     * palette bar under them), 1 how it blends, 2 the Noise settings.
+     */
+    static int step;
+    private int fx, fw, railX, railW, cx, cw;   // the panel, the rail and the content area
+
+    private record SldRow(ValueSlider slider, int x, int baseY, int w) {}
+    private record BtnRow(FlatButton button, int x, int baseY, int w) {}
+    private final List<SldRow> sldRows = new ArrayList<>();
+    private final List<BtnRow> btnRows = new ArrayList<>();
+    private final List<FlatButton> footButtons = new ArrayList<>();
+    private double pressCross;               // the mouse y where a bar segment was pressed
 
     private final Palette editing;      // working copy — Cancel discards it
     private final boolean isNew;
@@ -188,75 +211,51 @@ public class PaletteEditScreen extends Screen {
         this.isNew = source == null;
         this.editing = source == null ? new Palette() : source.copy();
         this.nameDraft = this.editing.name;
-        this.previewMode = ConfigManager.get().activePaintType == PaintType.NOISE ? 1 : 0;
+        this.previewMode = step == 2 || (step == 0 && ConfigManager.get().activePaintType == PaintType.NOISE) ? 1 : 0;
     }
 
     // ---- layout ---------------------------------------------------------------------------------
 
-    /**
-     * Four columns when they fit; otherwise PREVIEW folds under HOW IT BLENDS, and on very narrow
-     * screens both fold under PICK BLOCKS + ARRANGE. The strip and list heights follow the screen
-     * height (the page scrolls for the rest).
-     */
+    /** The panel, the rail down its left, and the content area the current step fills. */
     private void layout() {
-        int avail = this.width - 2 * LEFT_X;
-        stripH = Math.max(140, Math.min(260, viewBottom() - COL_Y - 25 - 37 - 6));
-        listH = Math.max(72, stripH - 47); // so the two hint blocks line up
-        int four = C1_MIN + RIGHT_W + C3_MIN + C4_MIN + 3 * COL_GAP;
-        int three = C1_MIN + RIGHT_W + C3_MIN + 2 * COL_GAP;
-        int total;
-        if (avail >= four) {
-            int extra = avail - four;
-            c1w = C1_MIN + Math.min(C1_MAX - C1_MIN, extra / 5);
-            extra -= c1w - C1_MIN;
-            c3w = C3_MIN + Math.min(C3_MAX - C3_MIN, extra / 2);
-            extra -= c3w - C3_MIN;
-            c4w = C4_MIN + Math.min(C4_MAX - C4_MIN, extra);
-            total = c1w + RIGHT_W + c3w + c4w + 3 * COL_GAP;
-            int x0 = Math.max(LEFT_X, (this.width - total) / 2);
-            c1x = x0;
-            c2x = c1x + c1w + COL_GAP;
-            c3x = c2x + RIGHT_W + COL_GAP;
-            c4x = c3x + c3w + COL_GAP;
-            c3y = c4y = COL_Y;
-        } else if (avail >= three) {
-            int extra = avail - three;
-            c3w = C3_MIN + Math.min(C3_MAX - C3_MIN, extra / 2);
-            c1w = C1_MIN + Math.min(C1_MAX - C1_MIN, avail - three - (c3w - C3_MIN));
-            c4w = c3w;
-            total = c1w + RIGHT_W + c3w + 2 * COL_GAP;
-            c1x = Math.max(LEFT_X, (this.width - total) / 2);
-            c2x = c1x + c1w + COL_GAP;
-            c3x = c4x = c2x + RIGHT_W + COL_GAP;
-            c3y = COL_Y;
-            c4y = -1; // under HOW IT BLENDS — set once that column is built
-        } else {
-            c1w = Math.max(90, Math.min(C1_MAX, avail - RIGHT_W - COL_GAP));
-            total = c1w + RIGHT_W + COL_GAP;
-            c1x = Math.max(LEFT_X, (this.width - total) / 2);
-            c2x = c1x + c1w + COL_GAP;
-            c3x = c4x = c1x;
-            c3w = c4w = total;
-            c3y = leftColumnsBottom() + 12;
-            c4y = -1;
-        }
+        fw = this.width; // the panel fills the screen
+        fx = (this.width - fw) / 2;
+        int total = fw - 24;
+        railX = fx + 12;
+        railW = Math.max(84, Math.min(132, total / 5));
+        cx = railX + railW + 12;
+        cw = total - railW - 12;
+        // Steps 1 and 2: the settings on the left, the preview on the right.
+        c3x = cx;
+        c3w = Math.max(150, Math.min(330, (int) (cw * 0.60)));
+        c3y = COL_Y + 22;
+        c4x = c3x + c3w + 16;
+        c4w = Math.max(80, cx + cw - c4x);
+        c4y = COL_Y + 22;
+        c1x = cx;
+        c1w = cw;
+        c2x = cx;
+        stripH = STRIP_H;
+        listH = tileRowsShown() * (TILE + TILE_GAP);
     }
 
-    /** Base y under PICK BLOCKS / ARRANGE (both end at the same line). */
-    private int leftColumnsBottom() { return stripYBase() + stripH + 15 + 22; }
+    // Step 0, top to bottom (base y, before the page scroll).
+    private int paneYBase() { return COL_Y + 22; }                       // caption + Blocks from
+    private int tilesYBase() { return paneYBase() + Ui.ROW_H + 5; }
+    private int autoYBase() { return tilesYBase() + tileRowsShown() * (TILE + TILE_GAP) + 1; }
+    private int stripYBase() { return autoYBase() + Ui.ROW_H + 40; }       // hint lines + the bar's caption
+    private int orderYBase() { return stripYBase() + STRIP_H + 30; }
+    private int curveYBase() { return orderYBase() + Ui.ROW_H + 6; }
 
-    private int paneX() { return c1x; }
-    private int paneW() { return c1w; }
-    private int pinYBase() { return COL_Y + Ui.SECTION_H + 10 + Ui.ROW_H + 4; }
-    private int listYBase() { return pinYBase() + PINNED * ROW + 3; }
-    private int listY() { return listYBase() - scroll; }
-    private int visibleListRows() { return Math.max(1, listH / ROW); }
-    private int maxListScroll() { return Math.max(0, leftRows.size() - PINNED - visibleListRows()); }
+    private int tileCols() { return Math.max(1, (cw + TILE_GAP) / (TILE + TILE_GAP)); }
+    private int blockCount() { return Math.max(0, leftRows.size() - PINNED); }
+    private int tileRowsTotal() { return (blockCount() + tileCols() - 1) / tileCols(); }
+    private int tileRowsShown() { return Math.max(1, Math.min(3, tileRowsTotal())); }
+    private int maxListScroll() { return Math.max(0, tileRowsTotal() - tileRowsShown()); }
+    private int autoChipW(int i) { return this.font.width(leftRows.get(i).name()) + 24; }
 
-    private int rightX() { return c2x; }
-    private int stripX() { return rightX() + HANDLE_W; }
-    private int labelX() { return stripX() + STRIP_W + 4; }
-    private int stripYBase() { return COL_Y + Ui.SECTION_H + 11; } // the START caption above
+    private int stripX() { return cx; }
+    private int stripLen() { return cw; }
     private int stripY() { return stripYBase() - scroll; }
 
     /** {x, y (scrolled), w, h} of the preview box. */
@@ -266,14 +265,55 @@ public class PaletteEditScreen extends Screen {
 
     /** Base y of the lowest thing on the page. */
     private int contentBottom() {
+        if (step == 0) return curveYBase() + Ui.ROW_H + 30;
         int previewBottom = previewYBase + previewH + 4 + 10 + 30; // status + adjacent-Auto warning
-        return Math.max(Math.max(leftColumnsBottom(), settingsBottomBase), previewBottom);
+        return Math.max(settingsBottomBase, previewBottom);
     }
 
-    private int viewBottom() { return this.height - 4; }
+    private int viewBottom() { return this.height - 30; }
+
+    private int footY() { return this.height - 23; }
 
     private int maxScroll() {
         return Math.max(0, contentBottom() + 8 - viewBottom());
+    }
+
+    private static String stepName(int i) {
+        return i == 0 ? "Blocks" : i == 1 ? "Blend" : "Noise";
+    }
+
+    private String stepValue(int i) {
+        if (i == 0) {
+            int n = editing.segments.size();
+            return n + (n == 1 ? " block" : " blocks");
+        }
+        if (i == 1) {
+            return switch (editing.sizing) {
+                case MIN_BLOCKS -> "Min blocks";
+                case FILL_SPACE -> "Fill space";
+                case SET_STEPS -> editing.steps + " steps";
+            };
+        }
+        return editing.noiseType.displayName() + " · " + Math.round(editing.noiseScaleX);
+    }
+
+    private static final int RAIL_ROW_H = 26;
+
+    private int railRowY(int i) { return COL_Y + 14 + i * (RAIL_ROW_H + 2); }
+
+    private int railStepAt(double mx, double my) {
+        for (int i = 0; i < 3; i++) {
+            if (Ui.inside(mx, my, railX, railRowY(i), railW, RAIL_ROW_H)) return i;
+        }
+        return -1;
+    }
+
+    private void setStep(int i) {
+        step = Math.max(0, Math.min(2, i));
+        if (step == 1) previewMode = 0;
+        if (step == 2) previewMode = 1;
+        scroll = 0;
+        rebuildWidgets();
     }
 
     // ---- init -----------------------------------------------------------------------------------
@@ -284,16 +324,22 @@ public class PaletteEditScreen extends Screen {
         helpSpots.clear();
         segRows.clear();
         togRows.clear();
+        sldRows.clear();
+        btnRows.clear();
+        footButtons.clear();
         captions.clear();
+        orderSeg = curveSeg = sizingSeg = sourceSeg = varSeg = noiseTypeSeg = previewSeg = null;
+        seedBox = null;
         refreshAvailable();
         rebuildLeftRows();
         refreshSegmentDisplay();
         layout();
 
         // Editor bar: the name box lives in it (not scrolled).
-        chrome.layout(this.font, this.width);
-        nameBox = new EditBox(this.font, chrome.nameX(), chrome.nameY(), chrome.nameW(), EditorChrome.NAME_H,
-                Component.literal("Name"));
+        chrome.layout(this.font, fx, FRAME_Y, fw);
+        nameBox = new EditBox(this.font, chrome.nameX() + 5, chrome.nameY() + 4, chrome.nameW() - 8,
+                EditorChrome.NAME_H - 6, Component.literal("Name"));
+        nameBox.setBordered(false);
         nameBox.setHint(Component.literal("Untitled"));
         nameBox.setMaxLength(48);
         nameBox.setValue(nameDraft == null ? "" : nameDraft);
@@ -304,180 +350,220 @@ public class PaletteEditScreen extends Screen {
         });
         addRenderableWidget(nameBox);
 
-        // 1 PICK BLOCKS: the per-palette source switch over the pinned Auto rows + list.
-        int y = COL_Y + Ui.SECTION_H;
-        captions.add(new Caption(c1x, y, c1w, () -> "Blocks from", null, false));
-        sourceSeg = seg(List.of("Hotbar", "Inventory", "Both"), editing.source.ordinal(), c1x, y + 10, c1w, i -> {
+        switch (step) {
+            case 0 -> initBlocksStep();
+            case 1 -> initBlendStep();
+            default -> initNoiseStep();
+        }
+
+        // Back / Next walk the three steps; the last one saves.
+        int by = footY(), right = cx + cw;
+        if (step > 0) {
+            int bw = this.font.width("‹ Back") + 16;
+            footButtons.add(new FlatButton("‹ Back", FlatButton.Style.PLAIN, () -> setStep(step - 1)).setBounds(cx, by, bw));
+        }
+        String next = step == 0 ? "Next: how it blends" : step == 1 ? "Next: noise" : "Save and use";
+        int nw = this.font.width(next) + 18;
+        footButtons.add(new FlatButton(next, FlatButton.Style.PRIMARY, () -> {
+            if (step < 2) setStep(step + 1);
+            else save();
+        }).setBounds(right - nw, by, nw));
+
+        leftScroll = Math.min(leftScroll, maxListScroll());
+        scroll = Math.min(scroll, maxScroll());
+        applyScroll();
+    }
+
+    /** Step 0: the block tiles and the Blocks from switch on top; the palette bar; Order under it. */
+    private void initBlocksStep() {
+        int segW = Math.min(180, cw / 2);
+        captions.add(new Caption(cx, paneYBase() + 4, cw - segW - 6, () -> "Pick from what you carry",
+                () -> "Blocks from", false));
+        sourceSeg = seg(List.of("Hotbar", "Inventory", "Both"), editing.source.ordinal(),
+                cx + cw - segW, paneYBase(), segW, i -> {
             editing.source = GradientSource.values()[i];
             dirty = true;
             refreshAvailable();
-            rebuildLeftRows();
-            refreshSegmentDisplay();
+            rebuildWidgets();
         });
-        sectionHelp(c1x, c1w, COL_Y, () -> "Blocks from picks where this palette's blocks come from "
-                + "(the list here, and the pool Auto segments draw from). Double-click a block or drag "
-                + "it onto the strip to add it. Auto colour / Auto brightness add a wildcard segment "
-                + "that's filled in when you paint. Right-click a block to ban it from Auto (red).");
+        sectionHelp(cx, cw - segW - this.font.width("Blocks from") - 22, paneYBase() + 5, () -> "Blocks from picks where this "
+                + "palette's blocks come from (the tiles here, and the pool Auto slots draw from). Click a block "
+                + "to add it to the bar, click it again to take it out, or drag it down to a spot. Auto colour / "
+                + "Auto brightness add a slot that is filled in when you paint. Right-click a block to ban it "
+                + "from Auto (red).");
 
-        // 2 ARRANGE: the strip is drawn, not a widget.
-        sectionHelp(c2x, RIGHT_W, COL_Y, () -> "The palette itself: START at the top, END at the bottom. "
-                + "Drag a segment to reorder it, drag it out sideways to remove it, drag the handles on "
-                + "the left to resize. Click a segment to select it: ↑ ↓ move it, Delete removes it. A red "
-                + "outline means the block isn't in Blocks from.");
-
-        // 3 HOW IT BLENDS.
-        int rx = c3x, rw = c3w;
-        sectionHelp(rx, rw, c3y, () -> "Order re-sorts the strip. Curve shapes where the gradient changes "
-                + "fastest. Sizing sets how long a placed gradient runs. Reordering segments by hand turns "
-                + "Order Custom; dragging a stop turns Curve Custom. Variation, Chaos and Step length add "
-                + "randomness to both Gradient and Noise paint.");
-        y = c3y + Ui.SECTION_H;
-        captions.add(new Caption(rx, y, rw, () -> "Order",
-                () -> editing.order == PaletteOrder.CUSTOM ? "Custom · arranged by hand" : "", false));
-        orderSeg = seg(fit(rw, List.of("Colour ↑", "Colour ↓", "Bright ↑", "Bright ↓"),
-                List.of("Col ↑", "Col ↓", "Bri ↑", "Bri ↓")), orderIndex(), rx, y + 10, rw, i -> {
+        int oy = orderYBase();
+        int labelW = this.font.width("Order") + 8;
+        int evenW = this.font.width("Even shares") + 16;
+        int ow = Math.max(120, Math.min(260, cw - labelW - evenW - 8));
+        captions.add(new Caption(cx, oy + 4, labelW, () -> "Order", null, false));
+        orderSeg = seg(fit(ow, List.of("Colour ↑", "Colour ↓", "Bright ↑", "Bright ↓"),
+                List.of("Col ↑", "Col ↓", "Bri ↑", "Bri ↓")), orderIndex(), cx + labelW, oy, ow, i -> {
             sortSegments(ORDERS[i]);
             resetPreview();
         });
-        switchHelp(orderSeg, rx, y + 10, rw, i -> orderText(i < 0 ? PaletteOrder.CUSTOM : ORDERS[i]));
-        y += 10 + Ui.ROW_H + 6;
-        captions.add(new Caption(rx, y, rw, () -> "Curve",
-                () -> editing.curve == CurveFunction.CUSTOM ? "Custom · dragged stops" : "", false));
-        curveSeg = seg(fit(rw, List.of("Linear", "Ease in", "Ease out", "In/out", "Step"),
-                List.of("Lin", "In", "Out", "In/out", "Step")), curveIndex(), rx, y + 10, rw, i -> {
+        switchHelp(orderSeg, cx + labelW, oy, ow, i -> orderText(i < 0 ? PaletteOrder.CUSTOM : ORDERS[i]));
+        btnRows.add(new BtnRow(new FlatButton("Even shares", FlatButton.Style.PLAIN, () -> {
+            editing.stops.clear();
+            editing.curve = CurveFunction.LINEAR;
+            dirty = true;
+            resetPreview();
+        }), cx + labelW + ow + 6, oy, evenW));
+        // Curve sits under the bar it reshapes: picking one sets every block's share at once.
+        int cy = curveYBase();
+        int curveW = Math.min(cw - labelW, ow + 6 + evenW);
+        captions.add(new Caption(cx, cy + 4, labelW, () -> "Curve", null, false));
+        curveSeg = seg(fit(curveW, List.of("Linear", "Ease in", "Ease out", "In/out", "Step"),
+                List.of("Lin", "In", "Out", "In/out", "Step")), curveIndex(), cx + labelW, cy, curveW, i -> {
             editing.curve = CURVES[i];
             dirty = true;
             resetPreview();
         });
-        switchHelp(curveSeg, rx, y + 10, rw, i -> curveText(i < 0 ? CurveFunction.CUSTOM : CURVES[i]));
-        y += 10 + Ui.ROW_H + 6;
+        switchHelp(curveSeg, cx + labelW, cy, curveW, i -> curveText(i < 0 ? CurveFunction.CUSTOM : CURVES[i]));
+        String custom = "Custom · dragged stops";
+        if (cw - labelW - curveW - 8 >= this.font.width(custom)) {
+            captions.add(new Caption(cx + labelW + curveW + 8, cy + 4, cw - labelW - curveW - 8,
+                    () -> editing.curve == CurveFunction.CUSTOM ? custom : "", null, true));
+        }
+        captions.add(new Caption(cx, cy + Ui.ROW_H + 5, cw, () -> {
+            List<String> missing = new ArrayList<>();
+            for (int k = 0; k < segNames.size(); k++) {
+                if (segMissing.get(k) && !missing.contains(segNames.get(k))) missing.add(segNames.get(k));
+            }
+            return missing.isEmpty() ? "" : "Not on you: " + String.join(", ", missing);
+        }, null, true));
+        settingsBottomBase = cy + Ui.ROW_H + 20;
+    }
+
+    /** Step 1: Sizing, Variation, Chaos and Step length beside the gradient preview. */
+    private void initBlendStep() {
+        int rx = c3x, rw = c3w;
+        int y = c3y;
         captions.add(new Caption(rx, y, rw, () -> "Sizing", null, false));
         sizingSeg = seg(fit(rw, List.of("Min blocks", "Fill space", "Set steps"), List.of("Min", "Fill", "Steps")),
-                editing.sizing.ordinal(), rx, y + 10, rw, i -> {
+                editing.sizing.ordinal(), rx, y + 11, rw, i -> {
             editing.sizing = SizingMode.values()[i];
             dirty = true;
             rebuildWidgets(); // the Steps slider shows/hides
         });
-        switchHelp(sizingSeg, rx, y + 10, rw, i -> switch (SizingMode.values()[Math.max(0, i)]) {
+        switchHelp(sizingSeg, rx, y + 11, rw, i -> switch (SizingMode.values()[Math.max(0, i)]) {
             case MIN_BLOCKS -> "Min blocks: the shortest run that fits the segment ratios";
             case FILL_SPACE -> "Fill space: expands out to the end marker or first block";
             case SET_STEPS -> "Set steps: a fixed length (the Steps slider below)";
         });
-        y += 10 + Ui.ROW_H + 6;
+        y += 11 + Ui.ROW_H + 8;
         if (editing.sizing == SizingMode.SET_STEPS) {
-            y = addSlider(rx, y, rw, (editing.steps - 1) / 15.0,
-                    v -> "Steps: " + (1 + (int) Math.round(v * 15)),
+            y = addSlider(rx, y, rw, "Steps", (editing.steps - 1) / 15.0,
+                    v -> String.valueOf(1 + (int) Math.round(v * 15)),
                     v -> editing.steps = 1 + (int) Math.round(v * 15),
                     "The gradient stretches or shrinks to this many blocks");
         }
-        // Variation: the unified window + chance model — range switch half, chance slider half.
-        int halfW = (rw - 4) / 2;
-        varSeg = seg(List.of("Off", "±1", "±2", "±3"), editing.variationWindow, rx, y + 2, halfW, i -> {
+        // Variation: how far along the palette a cell may swap (the switch), and how often (the slider).
+        captions.add(new Caption(rx, y, rw, () -> "Variation", null, false));
+        int halfW = (rw - 6) / 2;
+        varSeg = seg(List.of("Off", "±1", "±2", "±3"), editing.variationWindow, rx, y + 11, halfW, i -> {
             editing.variationWindow = i;
             dirty = true;
             resetPreview();
         });
-        addScrolled(new EditSlider(rx + halfW + 4, y, rw - halfW - 4,
-                editing.variationChance / 100.0,
+        sldRows.add(new SldRow(new ValueSlider("How often", editing.variationChance / 100.0,
                 v -> ((int) Math.round(v * 100)) + "%",
                 v -> {
                     editing.variationChance = (int) Math.round(v * 100);
                     dirty = true;
                     resetPreview();
-                }));
-        captions.add(new Caption(rx, y + 22, rw, () ->
+                }, () -> {}), rx + halfW + 6, y + 9, rw - halfW - 6));
+        captions.add(new Caption(rx, y + 11 + Ui.ROW_H + 5, rw, () ->
                 editing.variationWindow == 0 || editing.variationChance == 0
                         ? "Variation off: cells place their segment's block"
                         : "Variation: " + editing.variationChance + "% swap to a colour ±"
                                 + editing.variationWindow + " away", null, true));
-        y += 34;
-        y = addSlider(rx, y, rw, editing.chaos, v -> "Chaos: " + pct(v),
+        y += 11 + Ui.ROW_H + 30;
+        y = addSlider(rx, y, rw, "Chaos", editing.chaos, PaletteEditScreen::pct,
                 v -> { editing.chaos = v; resetPreview(); },
                 "How ragged the bands are: repeat or skip a step");
-        y = addSlider(rx, y, rw, editing.stepWobble, v -> "Step length: " + pct(v),
+        y = addSlider(rx, y, rw, "Step length", editing.stepWobble, PaletteEditScreen::pct,
                 v -> { editing.stepWobble = v; resetPreview(); },
                 "Wobble: bands run longer or shorter");
-
-        // NOISE (collapsible): only Noise paint reads these.
-        y += 4;
-        noiseHeadingY = y;
-        sectionHelp(rx, rw, y, () -> "Only Noise paint uses these. Type picks the noise shape, Scale its "
-                + "feature size in blocks (lock XYZ for round blobs, unlock to stretch along an axis), and "
-                + "Seed which pattern you get — the same seed always paints the same pattern. Click the "
-                + "heading to fold this group away.");
-        y += Ui.SECTION_H;
-        if (noiseOpen) {
-            captions.add(new Caption(rx, y, rw, () -> "Type", null, false));
-            noiseTypeSeg = seg(List.of("Smooth", "Perlin", "Fractal"), editing.noiseType.ordinal(),
-                    rx, y + 10, rw, i -> {
-                editing.noiseType = NoiseType.values()[i];
-                dirty = true;
-            });
-            switchHelp(noiseTypeSeg, rx, y + 10, rw, i -> switch (NoiseType.values()[Math.max(0, i)]) {
-                case SMOOTH -> "Smooth noise: soft rounded blobs";
-                case PERLIN -> "Perlin noise: natural ridged shapes";
-                case FRACTAL -> "Fractal noise: layered detail";
-            });
-            y += 10 + Ui.ROW_H + 6;
-            Toggle lock = new Toggle("Lock XYZ", null, false, () -> editing.noiseLock, on -> {
-                editing.noiseLock = on;
-                dirty = true;
-                rebuildWidgets();
-            });
-            togRows.add(new TogRow(lock, rx, y, rw));
-            y += Ui.ROW_H + 4;
-            if (editing.noiseLock) {
-                y = addSlider(rx, y, rw, (clampScale(editing.noiseScaleX) - 1) / 14.0,
-                        v -> "Scale: " + (1 + (int) Math.round(v * 14)),
-                        v -> { double s = 1 + Math.round(v * 14); editing.noiseScaleX = editing.noiseScaleY = editing.noiseScaleZ = s; },
-                        "Feature size, in blocks");
-            } else {
-                y = addSlider(rx, y, rw, (clampScale(editing.noiseScaleX) - 1) / 14.0,
-                        v -> "Scale X: " + (1 + (int) Math.round(v * 14)),
-                        v -> editing.noiseScaleX = 1 + Math.round(v * 14), null);
-                y = addSlider(rx, y, rw, (clampScale(editing.noiseScaleY) - 1) / 14.0,
-                        v -> "Scale Y: " + (1 + (int) Math.round(v * 14)),
-                        v -> editing.noiseScaleY = 1 + Math.round(v * 14), null);
-                y = addSlider(rx, y, rw, (clampScale(editing.noiseScaleZ) - 1) / 14.0,
-                        v -> "Scale Z: " + (1 + (int) Math.round(v * 14)),
-                        v -> editing.noiseScaleZ = 1 + Math.round(v * 14),
-                        "Feature size per axis, in blocks");
-            }
-            int randW = Math.max(46, this.font.width("Random") + 10);
-            seedBox = new EditBox(this.font, rx, y, rw - randW - 4, 20, Component.literal("Seed"));
-            seedBox.setHint(Component.literal("Seed…"));
-            seedBox.setMaxLength(32);
-            seedBox.setValue(editing.noiseSeed == null ? "" : editing.noiseSeed);
-            seedBox.setResponder(s -> {
-                editing.noiseSeed = s;
-                dirty = true;
-            });
-            addScrolled(seedBox);
-            addScrolled(Button.builder(Component.literal("Random"), b -> {
-                seedBox.setValue(String.valueOf(new Random().nextInt(100000)));
-            }).bounds(rx + rw - randW, y, randW, 20).build());
-            y += 24;
-        } else {
-            seedBox = null;
-            noiseTypeSeg = null;
-        }
         settingsBottomBase = y;
+        initPreview();
+    }
 
-        // PREVIEW.
-        if (c4y < 0) c4y = settingsBottomBase + 12;
-        sectionHelp(c4x, c4w - 18, c4y, () -> "As gradient shows a column painted START (top) to END "
-                + "(bottom); As noise shows a cube of Noise paint — drag a face to move through the noise. "
-                + "⛶ enlarges the preview; Esc closes it.");
-        addScrolled(Button.builder(Component.literal("⛶"), b -> expandedPreview = previewMode + 1)
-                .bounds(c4x + c4w - 16, c4y - 3, 16, 13).build());
-        previewSeg = seg(List.of("As gradient", "As noise"), previewMode, c4x, c4y + Ui.SECTION_H, c4w,
-                i -> previewMode = i);
-        previewYBase = c4y + Ui.SECTION_H + Ui.ROW_H + 4;
-        previewH = Math.max(90, Math.min(170, c4w * 3 / 4));
+    /** Step 2: what only Noise paint reads (Type, Scale, Seed) beside the noise preview. */
+    private void initNoiseStep() {
+        int rx = c3x, rw = c3w;
+        int y = c3y;
+        captions.add(new Caption(rx, y, rw, () -> "Type", null, false));
+        noiseTypeSeg = seg(List.of("Smooth", "Perlin", "Fractal"), editing.noiseType.ordinal(),
+                rx, y + 11, rw, i -> {
+            editing.noiseType = NoiseType.values()[i];
+            dirty = true;
+        });
+        switchHelp(noiseTypeSeg, rx, y + 11, rw, i -> switch (NoiseType.values()[Math.max(0, i)]) {
+            case SMOOTH -> "Smooth noise: soft rounded blobs";
+            case PERLIN -> "Perlin noise: natural ridged shapes";
+            case FRACTAL -> "Fractal noise: layered detail";
+        });
+        y += 11 + Ui.ROW_H + 8;
+        Toggle lock = new Toggle("Lock XYZ", "One scale for every direction.", false, () -> editing.noiseLock, on -> {
+            editing.noiseLock = on;
+            dirty = true;
+            rebuildWidgets();
+        });
+        togRows.add(new TogRow(lock, rx, y, rw));
+        y += Ui.ROW_H + this.font.lineHeight + 6;
+        if (editing.noiseLock) {
+            y = addSlider(rx, y, rw, "Scale", (clampScale(editing.noiseScaleX) - 1) / 14.0,
+                    v -> String.valueOf(1 + (int) Math.round(v * 14)),
+                    v -> { double sc = 1 + Math.round(v * 14); editing.noiseScaleX = editing.noiseScaleY = editing.noiseScaleZ = sc; },
+                    "Feature size, in blocks");
+        } else {
+            y = addSlider(rx, y, rw, "Scale X", (clampScale(editing.noiseScaleX) - 1) / 14.0,
+                    v -> String.valueOf(1 + (int) Math.round(v * 14)),
+                    v -> editing.noiseScaleX = 1 + Math.round(v * 14), null);
+            y = addSlider(rx, y, rw, "Scale Y", (clampScale(editing.noiseScaleY) - 1) / 14.0,
+                    v -> String.valueOf(1 + (int) Math.round(v * 14)),
+                    v -> editing.noiseScaleY = 1 + Math.round(v * 14), null);
+            y = addSlider(rx, y, rw, "Scale Z", (clampScale(editing.noiseScaleZ) - 1) / 14.0,
+                    v -> String.valueOf(1 + (int) Math.round(v * 14)),
+                    v -> editing.noiseScaleZ = 1 + Math.round(v * 14),
+                    "Feature size per axis, in blocks");
+        }
+        captions.add(new Caption(rx, y, rw, () -> "Seed", null, false));
+        int randW = this.font.width("Random") + 16;
+        seedBoxX = rx;
+        seedBoxBaseY = y + 11;
+        seedBoxW = rw - randW - 6;
+        seedBox = new EditBox(this.font, rx + 5, y + 15, seedBoxW - 8, 10, Component.literal("Seed"));
+        seedBox.setBordered(false);
+        seedBox.setHint(Component.literal("Seed…"));
+        seedBox.setMaxLength(32);
+        seedBox.setValue(editing.noiseSeed == null ? "" : editing.noiseSeed);
+        seedBox.setResponder(sd -> {
+            editing.noiseSeed = sd;
+            dirty = true;
+        });
+        addScrolled(seedBox);
+        btnRows.add(new BtnRow(new FlatButton("Random", FlatButton.Style.PLAIN,
+                () -> seedBox.setValue(String.valueOf(new Random().nextInt(100000)))), rx + rw - randW, y + 11, randW));
+        captions.add(new Caption(rx, y + 11 + Ui.ROW_H + 5, rw,
+                () -> "The same seed always gives the same patches.", null, true));
+        y += 11 + Ui.ROW_H + 30;
+        settingsBottomBase = y;
+        initPreview();
+    }
 
-        leftScroll = Math.min(leftScroll, maxListScroll());
-        scroll = Math.min(scroll, maxScroll());
-        applyScroll();
+    private int seedBoxX, seedBoxBaseY, seedBoxW;
+
+    /** The preview column of steps 1 and 2: As gradient | As noise, Expand, the box. */
+    private void initPreview() {
+        int ew = this.font.width("Expand") + 14;
+        previewSeg = seg(fit(c4w, List.of("As gradient", "As noise"), List.of("Gradient", "Noise")), previewMode,
+                c4x, c4y, c4w, i -> previewMode = i);
+        previewYBase = c4y + Ui.ROW_H + 6;
+        previewH = Math.max(90, Math.min(viewBottom() - previewYBase - 60, c4w));
+        btnRows.add(new BtnRow(new FlatButton("Expand", FlatButton.Style.PLAIN,
+                () -> expandedPreview = previewMode + 1), c4x + c4w - ew, previewYBase + previewH + 16, ew));
     }
 
     private Segmented seg(List<String> labels, int selected, int x, int baseY, int w,
@@ -555,23 +641,23 @@ public class PaletteEditScreen extends Screen {
     }
 
     /** A slider with its one-line grey explanation under it; returns the y below both. */
-    private int addSlider(int x, int y, int w, double initial,
-                          java.util.function.DoubleFunction<String> label,
+    private int addSlider(int x, int y, int w, String label, double initial,
+                          java.util.function.DoubleFunction<String> valueText,
                           java.util.function.DoubleConsumer onChange, String explain) {
-        addScrolled(new EditSlider(x, y, w, initial, label, v -> {
+        sldRows.add(new SldRow(new ValueSlider(label, initial, valueText, v -> {
             onChange.accept(v);
             dirty = true;
-        }));
+        }, () -> {}), x, y, w));
         if (explain == null) return y + 24;
         captions.add(new Caption(x, y + 22, w, () -> explain, null, true));
-        return y + 34;
+        return y + 46;
     }
 
     private void applyScroll() {
         for (ScrolledWidget s : scrolledWidgets) {
             int y = s.baseY() - scroll;
             s.widget().setY(y);
-            s.widget().visible = y >= BAR_H + 2 && y + s.widget().getHeight() <= viewBottom();
+            s.widget().setVisible(y >= BAR_H + 2 && y + s.widget().getHeight() <= viewBottom());
         }
     }
 
@@ -801,65 +887,67 @@ public class PaletteEditScreen extends Screen {
         return b;
     }
 
-    /** Pixel y of each strip segment edge (size count+1), at the current scroll. */
+    /** Pixel x of each bar segment edge (size count+1). */
     private int[] stripEdges(int count) {
         double[] b = displayBounds(count);
         int[] edges = new int[count + 1];
-        edges[0] = stripY();
-        edges[count] = stripY() + stripH;
-        for (int k = 0; k < count - 1; k++) edges[k + 1] = stripY() + (int) Math.round(b[k] * stripH);
+        edges[0] = stripX();
+        edges[count] = stripX() + stripLen();
+        for (int k = 0; k < count - 1; k++) edges[k + 1] = stripX() + (int) Math.round(b[k] * stripLen());
         return edges;
     }
 
-    /** Strip edges with the dragged-out segment removed and the rest renormalized (snap preview). */
+    /** Bar edges with the dragged-out segment removed and the rest renormalized (snap preview). */
     private int[] stripEdgesWithout(int count, int skip) {
         List<Double> sizes = currentSizes();
         double removed = sizes.get(skip);
         int[] edges = new int[count + 1];
-        edges[0] = stripY();
+        edges[0] = stripX();
         double acc = 0;
         int pos = 1;
         for (int i = 0; i < count; i++) {
             if (i == skip) continue;
             acc += sizes.get(i) / (1 - removed);
-            edges[pos++] = stripY() + (int) Math.round(Math.min(1, acc) * stripH);
+            edges[pos++] = stripX() + (int) Math.round(Math.min(1, acc) * stripLen());
         }
-        edges[count] = stripY() + stripH;
+        edges[count] = stripX() + stripLen();
         return edges;
     }
 
-    /** All stop handles sit left of the strip, pentagon points at the boundary line. */
+    private boolean overStripRow(double my) {
+        return my >= stripY() - 2 && my <= stripY() + STRIP_H + 2 && my > BAR_H && my < viewBottom();
+    }
+
+    /** The stop (a white bar on a boundary) under the mouse, or -1. */
     private int stopHandleAt(double mx, double my) {
         int count = editing.segments.size();
-        if (count < 2) return -1;
+        if (step != 0 || count < 2 || !overStripRow(my)) return -1;
         int[] edges = stripEdges(count);
-        int hx = stripX() - HANDLE_W;
         for (int k = 1; k < count; k++) {
-            if (mx >= hx - 1 && mx <= stripX() && my >= edges[k] - 6 && my <= edges[k] + 6) return k - 1;
+            if (mx >= edges[k] - 3 && mx <= edges[k] + 3) return k - 1;
         }
         return -1;
     }
 
     private int segmentAt(double mx, double my) {
         int count = editing.segments.size();
-        if (count == 0) return -1;
-        int sx = stripX();
-        if (mx < sx || mx > sx + STRIP_W) return -1;
+        if (step != 0 || count == 0) return -1;
+        if (my < stripY() || my > stripY() + STRIP_H || my <= BAR_H || my >= viewBottom()) return -1;
         int[] edges = stripEdges(count);
         for (int k = 0; k < count; k++) {
-            if (my >= edges[k] && my < edges[k + 1]) return k;
+            if (mx >= edges[k] && mx < edges[k + 1]) return k;
         }
         return -1;
     }
 
-    /** Insertion index for a drop at {@code my}: before the first segment whose centre is below. */
-    private int insertIndexAt(double my) {
+    /** Insertion index for a drop at {@code mx}: before the first segment whose centre is right of it. */
+    private int insertIndexAt(double mx) {
         int count = editing.segments.size();
         if (count == 0) return 0;
         int[] edges = stripEdges(count);
         for (int k = 0; k < count; k++) {
             double center = (edges[k] + edges[k + 1]) / 2.0;
-            if (my < center) return k;
+            if (mx < center) return k;
         }
         return count;
     }
@@ -869,18 +957,19 @@ public class PaletteEditScreen extends Screen {
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
         double mx = event.x(), my = event.y();
+        boolean left = event.button() == InputConstants.MOUSE_BUTTON_LEFT;
         if (pendingExit != null) {
             return handleDiscardClick(mx, my, event.button());
         }
         if (expandedPreview != 0) {
-            if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            if (left) {
                 if (inCloseX(mx, my)) expandedPreview = 0;
                 else if (expandedPreview == 2) dragFace = faceAt(mx, my, true);
             }
             return true;
         }
         // Editor bar: ‹ Paint = Cancel (both confirm unsaved changes), Save.
-        if (my < BAR_H && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+        if (my < BAR_H && left) {
             switch (chrome.click(mx, my)) {
                 case BACK, CANCEL -> {
                     attemptExit(backToList());
@@ -893,8 +982,14 @@ public class PaletteEditScreen extends Screen {
                 default -> { }
             }
         }
-        // Circled-? icons show their popup immediately (it hides again on mouse-away).
-        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+        if (left) {
+            int line = railStepAt(mx, my);
+            if (line >= 0) {
+                setStep(line);
+                return true;
+            }
+            for (FlatButton b : List.copyOf(footButtons)) if (b.click(mx, my)) return true;
+            // Circled-? icons show their popup immediately (it hides again on mouse-away).
             for (HelpSpot h : helpSpots) {
                 if (!h.icon()) continue;
                 int hy = h.baseY() - scroll;
@@ -906,10 +1001,11 @@ public class PaletteEditScreen extends Screen {
             }
         }
         if (super.mouseClicked(event, doubled)) return true;
+        if (getFocused() != null) setFocused(null);
         if (my < BAR_H) return false;
 
-        // The switches and toggles.
-        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+        // The switches, toggles, sliders and buttons.
+        if (left) {
             for (SegRow r : List.copyOf(segRows)) {
                 if (!rowVisible(r.baseY(), Ui.ROW_H)) continue;
                 r.seg().setBounds(r.x(), r.baseY() - scroll, r.w());
@@ -920,65 +1016,72 @@ public class PaletteEditScreen extends Screen {
                 r.toggle().setBounds(r.x(), r.baseY() - scroll, r.w());
                 if (r.toggle().click(mx, my, this.font)) return true;
             }
-            // The NOISE heading folds its group.
-            int ny = noiseHeadingY - scroll;
-            if (mx >= c3x && mx < c3x + c3w - 14 && my >= ny - 2 && my < ny + 11) {
-                noiseOpen = !noiseOpen;
-                rebuildWidgets();
-                return true;
+            for (SldRow r : List.copyOf(sldRows)) {
+                if (!rowVisible(r.baseY(), r.slider().height())) continue;
+                r.slider().setBounds(r.x(), r.baseY() - scroll, r.w());
+                if (r.slider().click(mx, my)) return true;
+            }
+            for (BtnRow r : List.copyOf(btnRows)) {
+                if (!rowVisible(r.baseY(), Ui.ROW_H)) continue;
+                r.button().setBounds(r.x(), r.baseY() - scroll, r.w());
+                if (r.button().click(mx, my)) return true;
             }
         }
 
-        // Stop handles.
-        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+        // The palette bar: a stop first, then a segment body (press begins a potential drag).
+        if (left) {
             int h = stopHandleAt(mx, my);
             if (h >= 0) {
                 beginStopDrag(h);
                 return true;
             }
-        }
-        // Segment body: press begins a potential drag; release without movement selects.
-        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             int seg = segmentAt(mx, my);
             if (seg >= 0) {
                 dragSeg = seg;
                 dragSegMoved = false;
                 dragOut = false;
-                grabOffset = my - stripEdges(editing.segments.size())[seg];
-                pressX = mx;
+                grabOffset = mx - stripEdges(editing.segments.size())[seg];
+                pressCross = my;
                 dragMouseX = mx;
                 dragMouseY = my;
                 return true;
             }
         }
         // Noise-preview pan (As noise, collapsed).
-        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && previewMode == 1 && !editing.segments.isEmpty()) {
+        if (left && step > 0 && previewMode == 1 && !editing.segments.isEmpty()) {
             int[] nb = previewRect();
             if (mx >= nb[0] && mx <= nb[0] + nb[2] && my >= nb[1] && my <= nb[1] + nb[3]) {
                 dragFace = faceAt(mx, my, false);
                 return true;
             }
         }
-        // Block pane: press arms a drag-into-strip; double-click appends; right-click bans.
+        // Block tiles: press arms a drag onto the bar; a plain click adds or takes out; right-click bans.
         if (paneListClick(mx, my, event.button(), doubled)) return true;
         return false;
     }
 
     /**
-     * The leftRows index under the mouse: the two pinned Auto rows, then the scrolling block
-     * list. -1 = not over a row (but maybe still inside the pane), -2 = outside the pane.
+     * The leftRows index under the mouse: a block tile, or one of the two Auto chips under the
+     * tiles (indexes 0 and 1). -1 = inside the tile area but on no tile, -2 = elsewhere.
      */
     private int rowAt(double mx, double my) {
-        int cx = paneX(), lw = paneW();
-        if (mx < cx || mx > cx + lw) return -2;
-        int py = pinYBase() - scroll;
-        if (my >= py && my < py + PINNED * ROW) {
-            if (my < BAR_H + 1) return -2;
-            return (int) ((my - py) / ROW);
+        if (step != 0 || my <= BAR_H || my >= viewBottom()) return -2;
+        int ay = autoYBase() - scroll;
+        if (my >= ay && my < ay + Ui.ROW_H) {
+            int ax = cx;
+            for (int i = 0; i < PINNED && i < leftRows.size(); i++) {
+                int aw = autoChipW(i);
+                if (mx >= ax && mx < ax + aw) return i;
+                ax += aw + 4;
+            }
+            return -2;
         }
-        int ly = listY();
-        if (my < ly || my > ly + listH || my < BAR_H + 1 || my > viewBottom()) return -2;
-        int idx = PINNED + leftScroll + (int) ((my - ly) / ROW);
+        int ty = tilesYBase() - scroll;
+        int pitch = TILE + TILE_GAP;
+        if (mx < cx || mx >= cx + tileCols() * pitch || my < ty || my >= ty + tileRowsShown() * pitch) return -2;
+        int col = (int) ((mx - cx) / pitch), row = (int) ((my - ty) / pitch);
+        if ((mx - cx) - col * pitch >= TILE || (my - ty) - row * pitch >= TILE) return -1;
+        int idx = PINNED + (leftScroll + row) * tileCols() + col;
         return idx < leftRows.size() ? idx : -1;
     }
 
@@ -987,7 +1090,6 @@ public class PaletteEditScreen extends Screen {
         if (idx == -2) return false;
         if (idx < 0) return true;
         LRow row = leftRows.get(idx);
-        String key = row.auto() != null ? "auto:" + row.auto() : row.id();
         if (button == InputConstants.MOUSE_BUTTON_RIGHT && row.auto() == null) {
             // Right-click: ban/unban from Automatic segments (saved on the palette).
             if (!editing.autoExclude.remove(row.id())) editing.autoExclude.add(row.id());
@@ -995,24 +1097,29 @@ public class PaletteEditScreen extends Screen {
             return true;
         }
         if (button == InputConstants.MOUSE_BUTTON_LEFT) {
-            long now = System.currentTimeMillis();
-            boolean dbl = doubled || (key.equals(lastRowClickId) && now - lastRowClickMs < 400);
-            lastRowClickId = dbl ? null : key;
-            lastRowClickMs = now;
-            if (dbl) {
-                addSegment(rowSegment(row));
-            } else {
-                // Arm a drag toward the strip; a plain release cancels it.
-                paneDragIdx = idx;
-                paneDragging = false;
-                panePressX = mx;
-                panePressY = my;
-                paneDragX = mx;
-                paneDragY = my;
-            }
-            return true;
+            // Arm a drag toward the bar; a plain release adds the block (or takes it out).
+            paneDragIdx = idx;
+            paneDragging = false;
+            panePressX = mx;
+            panePressY = my;
+            paneDragX = mx;
+            paneDragY = my;
         }
         return true;
+    }
+
+    /** A plain click on a tile: an Auto slot is always added; a block is added, or taken out if it is in. */
+    private void toggleRow(LRow row) {
+        if (row.auto() == null) {
+            for (int k = 0; k < editing.segments.size(); k++) {
+                PaletteSegment sg = editing.segments.get(k);
+                if (!sg.isAutomatic() && row.id().equals(sg.block)) {
+                    removeSegment(k);
+                    return;
+                }
+            }
+        }
+        addSegment(rowSegment(row));
     }
 
     private static PaletteSegment rowSegment(LRow row) {
@@ -1038,14 +1145,17 @@ public class PaletteEditScreen extends Screen {
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && dragStop >= 0) {
             int count = editing.segments.size();
             if (editing.stops.size() == count - 1 && dragStop < editing.stops.size()) {
-                double v = (my - stripY()) / (double) stripH;
-                double min = 4.0 / stripH;
+                double v = (mx - stripX()) / (double) stripLen();
+                double min = 8.0 / stripLen();
                 double lo = (dragStop == 0 ? 0 : editing.stops.get(dragStop - 1)) + min;
                 double hi = (dragStop == editing.stops.size() - 1 ? 1 : editing.stops.get(dragStop + 1)) - min;
                 editing.stops.set(dragStop, Math.max(lo, Math.min(hi, v)));
                 resetPreview();
             }
             return true;
+        }
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            for (SldRow r : sldRows) if (r.slider().drag(mx)) return true;
         }
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && paneDragIdx >= 0) {
             paneDragX = mx;
@@ -1058,26 +1168,27 @@ public class PaletteEditScreen extends Screen {
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && dragSeg >= 0) {
             dragMouseX = mx;
             dragMouseY = my;
-            if (!dragSegMoved && (Math.abs(mx - pressX) > 3 || Math.abs(my - (stripEdges(editing.segments.size())[dragSeg] + grabOffset)) > 3)) {
+            if (!dragSegMoved && (Math.abs(my - pressCross) > 3
+                    || Math.abs(mx - (stripEdges(editing.segments.size())[dragSeg] + grabOffset)) > 3)) {
                 dragSegMoved = true;
             }
-            dragOut = Math.abs(mx - pressX) > STRIP_W + 8;
+            dragOut = Math.abs(my - pressCross) > STRIP_H + 8;
             if (!dragOut && dragSegMoved) {
                 int count = editing.segments.size();
                 int[] edges = stripEdges(count);
-                int segH = edges[dragSeg + 1] - edges[dragSeg];
-                double visualCenter = my - grabOffset + segH / 2.0;
+                int segW = edges[dragSeg + 1] - edges[dragSeg];
+                double visualCenter = mx - grabOffset + segW / 2.0;
                 if (dragSeg > 0) {
-                    double above = (edges[dragSeg - 1] + edges[dragSeg]) / 2.0;
-                    if (visualCenter < above) {
+                    double before = (edges[dragSeg - 1] + edges[dragSeg]) / 2.0;
+                    if (visualCenter < before) {
                         swapSegments(dragSeg - 1, dragSeg);
                         selectedSeg = --dragSeg;
                         return true;
                     }
                 }
                 if (dragSeg < count - 1) {
-                    double below = (edges[dragSeg + 1] + edges[dragSeg + 2]) / 2.0;
-                    if (visualCenter > below) {
+                    double after = (edges[dragSeg + 1] + edges[dragSeg + 2]) / 2.0;
+                    if (visualCenter > after) {
                         swapSegments(dragSeg, dragSeg + 1);
                         selectedSeg = ++dragSeg;
                         return true;
@@ -1111,14 +1222,20 @@ public class PaletteEditScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
+        boolean sliders = false;
+        for (SldRow r : sldRows) sliders |= r.slider().release();
+        if (sliders) return true;
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && dragStop >= 0) {
             dragStop = -1;
             return true;
         }
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && paneDragIdx >= 0) {
-            if (paneDragging && paneDragX >= stripX() - HANDLE_W - 4
-                    && paneDragX <= stripX() + STRIP_W + 8) {
-                insertSegmentAt(insertIndexAt(paneDragY), rowSegment(leftRows.get(paneDragIdx)));
+            LRow row = leftRows.get(paneDragIdx);
+            if (!paneDragging) {
+                toggleRow(row);
+            } else if (paneDragY >= stripY() - 10 && paneDragY <= stripY() + STRIP_H + 10
+                    && paneDragX >= stripX() - 8 && paneDragX <= stripX() + stripLen() + 8) {
+                insertSegmentAt(insertIndexAt(paneDragX), rowSegment(row));
             }
             paneDragIdx = -1;
             paneDragging = false;
@@ -1128,7 +1245,7 @@ public class PaletteEditScreen extends Screen {
             if (dragOut && dragSegMoved) {
                 removeSegment(dragSeg);
             } else if (!dragSegMoved) {
-                selectedSeg = dragSeg; // plain click — select (white outline, arrow keys move)
+                selectedSeg = dragSeg; // plain click — select (outline; arrow keys move it)
             }
             dragSeg = -1;
             dragOut = false;
@@ -1144,8 +1261,7 @@ public class PaletteEditScreen extends Screen {
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (pendingExit != null || expandedPreview != 0) return true;
-        int ly = listY();
-        if (mouseX >= paneX() && mouseX <= paneX() + paneW() && mouseY >= ly && mouseY <= ly + listH) {
+        if (step == 0 && rowAt(mouseX, mouseY) > -2 && maxListScroll() > 0) {
             leftScroll = Math.max(0, Math.min(maxListScroll(), leftScroll - (int) Math.signum(scrollY)));
             return true;
         }
@@ -1172,14 +1288,14 @@ public class PaletteEditScreen extends Screen {
         }
         boolean typing = (nameBox != null && nameBox.isFocused()) || (seedBox != null && seedBox.isFocused());
         if (!typing && selectedSeg >= 0 && selectedSeg < editing.segments.size()) {
-            if (key == 265) { // up
+            if (key == 263 || key == 265) { // left / up: earlier
                 if (selectedSeg > 0) {
                     swapSegments(selectedSeg - 1, selectedSeg);
                     selectedSeg--;
                 }
                 return true;
             }
-            if (key == 264) { // down
+            if (key == 262 || key == 264) { // right / down: later
                 if (selectedSeg < editing.segments.size() - 1) {
                     swapSegments(selectedSeg, selectedSeg + 1);
                     selectedSeg++;
@@ -1287,31 +1403,41 @@ public class PaletteEditScreen extends Screen {
     /** The cursor the pointer position wants, or null for the default arrow. */
     private CursorType cursorFor(int mouseX, int mouseY) {
         if (pendingExit != null || expandedPreview != 0) return null;
-        if (dragStop >= 0) return CursorTypes.RESIZE_NS;
+        if (dragStop >= 0) return CursorTypes.RESIZE_EW;
         if (dragSeg >= 0 || paneDragging) return CursorTypes.RESIZE_ALL;
-        if (stopHandleAt(mouseX, mouseY) >= 0) return CursorTypes.RESIZE_NS;
+        if (stopHandleAt(mouseX, mouseY) >= 0) return CursorTypes.RESIZE_EW;
         if (segmentAt(mouseX, mouseY) >= 0) return CursorTypes.RESIZE_ALL;
-        if (mouseY > BAR_H && rowAt(mouseX, mouseY) >= 0) return CursorTypes.RESIZE_ALL;
+        if (mouseY > BAR_H && rowAt(mouseX, mouseY) >= 0) return CursorTypes.POINTING_HAND;
         return null;
     }
 
     // ---- rendering ------------------------------------------------------------------------------
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-        // Full-page Ui.BACKDROP underlay so the UI reads against any world. The bar goes down
-        // first so the name box (a widget) draws over it; scrolled widgets hide under the bar.
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mouseX = g.mouseX(), mouseY = g.mouseY();
+        // The page, then the panel; the bar goes down before the widgets so the name box draws over it.
         g.fill(0, 0, this.width, this.height, Ui.BACKDROP);
+        g.fill(fx, 0, fx + fw, this.height, Ui.PANEL_BG);
         chrome.render(g, this.font, mouseX, mouseY, dirty, nameError);
-        super.extractRenderState(g, mouseX, mouseY, partialTick);
-        g.enableScissor(0, BAR_H + 1, this.width, viewBottom());
+        if (seedBox != null && seedBox.isVisible()) {
+            Ui.roundOutline(g, seedBoxX, seedBoxBaseY - scroll, seedBoxW, Ui.ROW_H, 3, Ui.BORDER, Ui.WELL);
+        }
+        super.extractRenderState(g);
+        boolean modal = pendingExit != null || expandedPreview != 0;
+        renderRail(g, modal ? -1 : mouseX, modal ? -1 : mouseY);
+        g.enableScissor(cx - 4, BAR_H + 1, cx + cw + 4, viewBottom());
         renderSections(g);
         renderCaptions(g);
         renderParts(g, mouseX, mouseY);
-        renderPaneList(g, mouseX, mouseY);
-        renderStrip(g, mouseX, mouseY);
-        renderPreviewArea(g);
+        if (step == 0) {
+            renderPaneList(g, mouseX, mouseY);
+            renderStrip(g, mouseX, mouseY);
+        } else {
+            renderPreviewArea(g);
+        }
         g.disableScissor();
+        for (FlatButton b : footButtons) b.render(g, this.font, modal ? -1 : mouseX, modal ? -1 : mouseY);
         renderHelpIcons(g);
         renderPageScrollbar(g);
         renderDisabledHints(g, mouseX, mouseY);
@@ -1322,15 +1448,41 @@ public class PaletteEditScreen extends Screen {
         updateCursor(g, mouseX, mouseY);
     }
 
-    /** The column headings: numbered in working order, PREVIEW and NOISE un-numbered. */
+    /** The three steps down the left: a small label over what the step is set to. */
+    private void renderRail(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        Ui.text(g, this.font, "THIS PALETTE", railX, COL_Y + 2, Ui.DIM);
+        for (int i = 0; i < 3; i++) {
+            int y = railRowY(i);
+            if (step == i) Ui.selected(g, railX, y, railW, RAIL_ROW_H, Ui.ACCENT_USING);
+            else if (Ui.inside(mouseX, mouseY, railX, y, railW, RAIL_ROW_H)) {
+                g.fill(railX, y, railX + railW, y + RAIL_ROW_H, Ui.HOVER);
+            }
+            Ui.text(g, this.font, this.font.plainSubstrByWidth((i + 1) + " · " + stepName(i), railW - 12),
+                    railX + 7, y + 3, Ui.ACCENT_USING);
+            Ui.text(g, this.font, "§l" + this.font.plainSubstrByWidth(stepValue(i), railW - 26), railX + 7,
+                    y + 5 + this.font.lineHeight, Ui.TEXT);
+            if (i < 2) g.fill(railX, y + RAIL_ROW_H + 1, railX + railW, y + RAIL_ROW_H + 2, Ui.LINE);
+        }
+        int hy = viewBottom() - 2 * (this.font.lineHeight + 1);
+        for (String line : wrap("Save also makes this the palette in use.", railW)) {
+            if (hy > railRowY(3) + 4) Ui.text(g, this.font, line, railX, hy, Ui.HINT);
+            hy += this.font.lineHeight + 1;
+        }
+        int dx = railX + railW + 6;
+        g.fill(dx, BAR_H + 1, dx + 1, this.height - FRAME_Y, Ui.LINE);
+    }
+
+    /** The step's question, as the heading over the content area. */
     private void renderSections(GuiGraphicsExtractor g) {
-        EditorChrome.section(g, this.font, c1x, COL_Y - scroll, c1w, "1", "Pick blocks", null, 14);
-        EditorChrome.section(g, this.font, c2x, COL_Y - scroll, RIGHT_W, "2", "Arrange", null, 14);
-        EditorChrome.section(g, this.font, c3x, c3y - scroll, c3w, "3", "How it blends", null, 14);
-        int ny = noiseHeadingY - scroll;
-        EditorChrome.section(g, this.font, c3x, ny, c3w, null, "Noise", "· only used by Noise paint", 26);
-        g.text(this.font, noiseOpen ? "▾" : "▸", c3x + c3w - 22, ny, Ui.HINT);
-        EditorChrome.section(g, this.font, c4x, c4y - scroll, c4w, null, "Preview", null, 34);
+        String q = step == 0 ? "Which blocks, and how much of each?"
+                : step == 1 ? "How does it blend?" : "How does it look as Noise?";
+        Ui.title(g, this.font, q, cx, COL_Y - scroll, Ui.TEXT);
+        if (step == 2) {
+            int tx = cx + Ui.titleWidth(this.font, q) + 8;
+            if (tx + this.font.width("only used by Noise paint") < cx + cw) {
+                Ui.text(g, this.font, "only used by Noise paint", tx, COL_Y + 5 - scroll, Ui.HINT);
+            }
+        }
     }
 
     private void renderCaptions(GuiGraphicsExtractor g) {
@@ -1339,25 +1491,36 @@ public class PaletteEditScreen extends Screen {
             String left = c.left().get();
             String right = c.right() == null ? "" : c.right().get();
             int rightW = right.isEmpty() ? 0 : this.font.width(right) + 6;
-            g.text(this.font, this.font.plainSubstrByWidth(left, c.w() - rightW), c.x(), y,
+            if (c.hint() && right.isEmpty()) {
+                List<String> lines = wrap(left, c.w());
+                for (int i = 0; i < Math.min(2, lines.size()); i++) {
+                    Ui.text(g, this.font, lines.get(i), c.x(), y + i * (this.font.lineHeight + 1), Ui.HINT);
+                }
+                continue;
+            }
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(left, c.w() - rightW), c.x(), y,
                     c.hint() ? Ui.HINT : Ui.TEXT);
             if (!right.isEmpty()) {
                 String r = this.font.plainSubstrByWidth(right, c.w() - this.font.width(left) - 6);
-                g.text(this.font, r, c.x() + c.w() - this.font.width(r), y, Ui.HINT);
+                Ui.text(g, this.font, r, c.x() + c.w() - this.font.width(r), y, Ui.HINT);
             }
         }
     }
 
-    /** The switches and toggles, synced to the live state (manual reorders / stop drags show Custom). */
+    /** The switches, toggles, sliders and buttons, synced to the live state. */
     private void renderParts(GuiGraphicsExtractor g, int mouseX, int mouseY) {
-        orderSeg.setSelected(orderIndex());
-        orderSeg.setEnabled(orderEnabled());
-        curveSeg.setSelected(curveIndex());
-        curveSeg.setEnabled(curveEnabled());
-        sizingSeg.setSelected(editing.sizing.ordinal());
-        sourceSeg.setSelected(editing.source.ordinal());
-        varSeg.setSelected(editing.variationWindow);
-        previewSeg.setSelected(previewMode);
+        if (orderSeg != null) {
+            orderSeg.setSelected(orderIndex());
+            orderSeg.setEnabled(orderEnabled());
+        }
+        if (curveSeg != null) {
+            curveSeg.setSelected(curveIndex());
+            curveSeg.setEnabled(curveEnabled());
+        }
+        if (sizingSeg != null) sizingSeg.setSelected(editing.sizing.ordinal());
+        if (sourceSeg != null) sourceSeg.setSelected(editing.source.ordinal());
+        if (varSeg != null) varSeg.setSelected(editing.variationWindow);
+        if (previewSeg != null) previewSeg.setSelected(previewMode);
         if (noiseTypeSeg != null) noiseTypeSeg.setSelected(editing.noiseType.ordinal());
         boolean modal = pendingExit != null || expandedPreview != 0;
         int mx = modal ? -1 : mouseX, my = modal ? -1 : mouseY;
@@ -1368,6 +1531,14 @@ public class PaletteEditScreen extends Screen {
         for (TogRow r : togRows) {
             r.toggle().setBounds(r.x(), r.baseY() - scroll, r.w());
             r.toggle().render(g, this.font, mx, my);
+        }
+        for (SldRow r : sldRows) {
+            r.slider().setBounds(r.x(), r.baseY() - scroll, r.w());
+            r.slider().render(g, this.font, mx, my);
+        }
+        for (BtnRow r : btnRows) {
+            r.button().setBounds(r.x(), r.baseY() - scroll, r.w());
+            r.button().render(g, this.font, mx, my);
         }
     }
 
@@ -1387,7 +1558,7 @@ public class PaletteEditScreen extends Screen {
         g.nextStratum();
         g.fill(x - 3, y - 3, x + w + 3, y + 11, 0xF0101010);
         outline(g, x - 3, y - 3, w + 6, 14, 0x80FFE34D);
-        g.text(this.font, hint, x, y, YELLOW);
+        Ui.text(g, this.font, hint, x, y, YELLOW);
     }
 
     private boolean overSeg(Segmented s, int mx, int my) {
@@ -1406,60 +1577,72 @@ public class PaletteEditScreen extends Screen {
         g.fill(x, thumbY, x + 2, thumbY + thumbH, 0x90FFFFFF);
     }
 
-    // ---- block pane (PICK BLOCKS) ---------------------------------------------------------------
+    // ---- block tiles (step 0, top) --------------------------------------------------------------
 
-    private void renderPaneList(GuiGraphicsExtractor g, int mouseX, int mouseY) {
-        int cx = paneX(), lw = paneW();
-        boolean modal = pendingExit != null || expandedPreview != 0;
-        // The pinned Auto rows: dashed (wildcards), never scroll away from the list.
-        int py = pinYBase() - scroll;
-        for (int i = 0; i < PINNED && i < leftRows.size(); i++) {
-            int ry = py + i * ROW;
-            LRow row = leftRows.get(i);
-            boolean hover = !modal && Ui.inside(mouseX, mouseY, cx, ry, lw, ROW - 1);
-            if (hover) g.fill(cx + 1, ry, cx + lw - 1, ry + ROW - 1, HOVER_BG);
-            EditorChrome.dashedOutline(g, cx, ry, lw, ROW - 1, 0xFF8A8A8A);
-            PaletteListPanel.drawCrosshatch(g, cx + 2, ry, 16);
-            g.text(this.font, this.font.plainSubstrByWidth(row.name(), lw - 26), cx + 21, ry + 4, 0xFFC8C8C8);
+    private boolean inPalette(String id) {
+        for (PaletteSegment sg : editing.segments) {
+            if (!sg.isAutomatic() && id.equals(sg.block)) return true;
         }
-
-        int ly = listY();
-        int lh = listH;
-        g.fill(cx, ly, cx + lw, ly + lh, 0x90000000);
-        outline(g, cx, ly, lw, lh, 0xA0FFFFFF);
-        g.enableScissor(cx, Math.max(BAR_H + 1, ly), cx + lw, Math.min(viewBottom(), ly + lh));
-        int blocks = leftRows.size() - PINNED;
-        if (blocks == 0) {
-            g.text(this.font, this.font.plainSubstrByWidth("No blocks in " + editing.source.displayName(), lw - 8),
-                    cx + 4, ly + 5, Ui.HINT);
-        }
-        for (int i = PINNED + leftScroll; i < leftRows.size(); i++) {
-            int ry = ly + (i - PINNED - leftScroll) * ROW;
-            if (ry >= ly + lh) break;
-            LRow row = leftRows.get(i);
-            boolean hover = !modal && mouseX >= cx && mouseX <= cx + lw && mouseY >= ry && mouseY < ry + ROW;
-            if (hover) g.fill(cx + 1, ry, cx + lw - 1, ry + ROW, HOVER_BG);
-            g.item(row.stack(), cx + 2, ry + 1);
-            boolean banned = editing.autoExclude.contains(row.id());
-            String name = this.font.plainSubstrByWidth(row.name(), lw - 26);
-            g.text(this.font, name, cx + 21, ry + 5, banned ? Ui.MISSING : WHITE);
-            if (banned) g.fill(cx + 20, ry + 8, cx + 22 + this.font.width(name), ry + 9, Ui.MISSING);
-        }
-        g.disableScissor();
-        int maxLeft = maxListScroll();
-        if (maxLeft > 0) {
-            int trackX = cx + lw - 3;
-            int thumbH = Math.max(8, lh * visibleListRows() / Math.max(1, blocks));
-            int thumbY = ly + (int) ((lh - thumbH) * (double) leftScroll / maxLeft);
-            g.fill(trackX, ly + 1, trackX + 2, ly + lh - 1, 0x30FFFFFF);
-            g.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, 0x90FFFFFF);
-        }
-        int hintY = ly + lh + 4;
-        Ui.hint(g, this.font, cx, hintY, lw, "Dbl-click / drag → strip");
-        Ui.hint(g, this.font, cx, hintY + 11, lw, "RMB ban from Auto");
+        return false;
     }
 
-    /** The floating chip while dragging a block from the pane toward the strip. */
+    private void renderPaneList(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        boolean modal = pendingExit != null || expandedPreview != 0;
+        int hover = modal ? -2 : rowAt(mouseX, mouseY);
+        int pitch = TILE + TILE_GAP;
+        int ty = tilesYBase() - scroll;
+        int cols = tileCols();
+        if (blockCount() == 0) {
+            Ui.text(g, this.font, this.font.plainSubstrByWidth("No blocks in " + editing.source.displayName(), cw),
+                    cx, ty + 6, Ui.HINT);
+        }
+        String hoverName = null;
+        for (int i = PINNED + leftScroll * cols; i < leftRows.size(); i++) {
+            int n = i - PINNED - leftScroll * cols;
+            int row = n / cols;
+            if (row >= tileRowsShown()) break;
+            int x = cx + (n % cols) * pitch, y = ty + row * pitch;
+            LRow lr = leftRows.get(i);
+            boolean in = inPalette(lr.id());
+            if (in) Ui.selected(g, x, y, TILE, TILE, Ui.ACCENT_USING);
+            else Ui.card(g, x, y, TILE, TILE, hover == i);
+            g.item(lr.stack(), x + 2, y + 2);
+            if (editing.autoExclude.contains(lr.id())) {
+                Ui.outline(g, x, y, TILE, TILE, Ui.MISSING);
+                g.fill(x + 3, y + TILE / 2, x + TILE - 3, y + TILE / 2 + 1, Ui.MISSING);
+            }
+            if (hover == i) hoverName = lr.name() + (editing.autoExclude.contains(lr.id()) ? " · banned from Auto" : "");
+        }
+        int maxLeft = maxListScroll();
+        if (maxLeft > 0) {
+            int trackX = cx + cw + 1, lh = tileRowsShown() * pitch - TILE_GAP;
+            int thumbH = Math.max(8, lh * tileRowsShown() / Math.max(1, tileRowsTotal()));
+            int thumbY = ty + (int) ((lh - thumbH) * (double) leftScroll / maxLeft);
+            g.fill(trackX, ty, trackX + 2, ty + lh, 0x30FFFFFF);
+            g.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, 0x90FFFFFF);
+        }
+        // The two Auto slots, as dashed chips under the tiles.
+        int ay = autoYBase() - scroll, ax = cx;
+        for (int i = 0; i < PINNED && i < leftRows.size(); i++) {
+            int aw = autoChipW(i);
+            if (hover == i) g.fill(ax, ay, ax + aw, ay + Ui.ROW_H, Ui.CARD_HOVER);
+            EditorChrome.dashedOutline(g, ax, ay, aw, Ui.ROW_H, Ui.BORDER);
+            PaletteListPanel.drawCrosshatch(g, ax + 3, ay + 2, 12);
+            Ui.text(g, this.font, leftRows.get(i).name(), ax + 19, ay + 4, Ui.TEXT);
+            ax += aw + 4;
+        }
+        if (hoverName != null && ax + 8 + this.font.width(hoverName) <= cx + cw) {
+            Ui.text(g, this.font, hoverName, ax + 8, ay + 4, Ui.TEXT);
+        }
+        int hy = ay + Ui.ROW_H + 4;
+        for (String line : wrap("Click a block to add it to the bar (click again to take it out), or drag it "
+                + "down to a spot. Right-click bans it from Auto.", cw)) {
+            Ui.text(g, this.font, line, cx, hy, Ui.HINT);
+            hy += this.font.lineHeight + 1;
+        }
+    }
+
+    /** The floating chip while dragging a block from the tiles toward the bar. */
     private void renderPaneDragChip(GuiGraphicsExtractor g) {
         if (paneDragIdx < 0 || !paneDragging) return;
         LRow row = leftRows.get(paneDragIdx);
@@ -1467,164 +1650,83 @@ public class PaletteEditScreen extends Screen {
         g.nextStratum();
         if (row.auto() != null) PaletteListPanel.drawCrosshatch(g, x, y, 16);
         else g.item(row.stack(), x, y);
-        outline(g, x - 1, y - 1, 18, 18, WHITE);
-        // Insertion caret when hovering the strip.
-        if (paneDragX >= stripX() - HANDLE_W - 4 && paneDragX <= stripX() + STRIP_W + 8) {
-            int idx = insertIndexAt(paneDragY);
+        outline(g, x - 1, y - 1, 18, 18, Ui.TEXT);
+        // Insertion caret when hovering the bar.
+        if (paneDragY >= stripY() - 10 && paneDragY <= stripY() + STRIP_H + 10) {
+            int idx = insertIndexAt(paneDragX);
             int count = editing.segments.size();
-            int[] edges = count == 0 ? new int[]{stripY(), stripY()} : stripEdges(count);
-            int cy = idx >= edges.length ? edges[edges.length - 1] : edges[Math.min(idx, edges.length - 1)];
-            g.fill(stripX() - 4, cy - 1, stripX() + STRIP_W + 4, cy + 1, YELLOW);
+            int[] edges = count == 0 ? new int[]{stripX(), stripX()} : stripEdges(count);
+            int ex = edges[Math.min(idx, edges.length - 1)];
+            g.fill(ex - 1, stripY() - 4, ex + 1, stripY() + STRIP_H + 4, Ui.ATTENTION);
         }
     }
 
-    // ---- strip ----------------------------------------------------------------------------------
+    // ---- the palette bar (step 0, under the tiles) ----------------------------------------------
 
     private void renderStrip(GuiGraphicsExtractor g, int mouseX, int mouseY) {
-        renderStripCaptions(g);
         int count = editing.segments.size();
-        int sx = stripX(), sy = stripY();
-        outline(g, sx - 1, sy - 1, STRIP_W + 2, stripH + 2, 0x60FFFFFF);
+        int sx = stripX(), sy = stripY(), len = stripLen();
+        Ui.text(g, this.font, "THE PALETTE", sx, sy - 11, Ui.DIM);
+        Ui.text(g, this.font, "START", sx + this.font.width("THE PALETTE") + 10, sy - 11, Ui.HINT);
+        Ui.text(g, this.font, "END", sx + len - this.font.width("END"), sy - 11, Ui.HINT);
+        g.fill(sx, sy, sx + len, sy + STRIP_H, Ui.WELL);
         if (count == 0) {
-            // Empty strip: the "select a block" placeholder, stacked vertically down the middle.
-            String hint = "SELECT A BLOCK";
-            int ty = sy + (stripH - hint.length() * 9) / 2;
-            for (int i = 0; i < hint.length(); i++) {
-                String ch = String.valueOf(hint.charAt(i));
-                g.text(this.font, ch, sx + (STRIP_W - this.font.width(ch)) / 2, ty + i * 9, GREY);
-            }
+            String hint = "Click a block above to start the palette";
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(hint, len - 8),
+                    sx + Math.max(4, (len - this.font.width(hint)) / 2), sy + (STRIP_H - this.font.lineHeight) / 2, Ui.HINT);
             return;
         }
 
         boolean draggingOut = dragSeg >= 0 && dragSegMoved && dragOut;
         int[] edges = draggingOut ? stripEdgesWithout(count, dragSeg) : stripEdges(count);
-        int dragVisualTop = -1, dragH = 0;
-        if (dragSeg >= 0 && dragSegMoved) {
-            int[] real = stripEdges(count);
-            dragH = Math.max(10, real[dragSeg + 1] - real[dragSeg]);
-            dragVisualTop = (int) (dragMouseY - grabOffset);
-        }
-
+        List<Double> sizes = currentSizes();
         for (int k = 0; k < count; k++) {
             if (draggingOut && k == dragSeg) continue;
-            int top, bot;
-            if (draggingOut) {
-                int vis = k < dragSeg ? k : k - 1;
-                top = edges[vis];
-                bot = edges[vis + 1];
-            } else {
-                top = edges[k];
-                bot = edges[k + 1];
-            }
+            int vis = draggingOut && k > dragSeg ? k - 1 : k;
             if (dragSeg == k && dragSegMoved && !dragOut) continue; // drawn floating below
-            drawSegmentBody(g, k, sx, top, bot);
+            drawSegmentBody(g, k, edges[vis], edges[vis + 1], sy, sizes.get(k));
         }
 
-        // Stop handles (left, pointing at their boundary), hidden during a segment drag.
+        // Stops: a white bar on each boundary, hidden during a segment drag.
         if (dragSeg < 0 || !dragSegMoved) {
+            int hot = dragStop >= 0 ? dragStop : stopHandleAt(mouseX, mouseY);
             for (int k = 1; k < count; k++) {
-                int yb = edges[k];
-                g.fill(sx, yb - 1, sx + STRIP_W, yb + 1, 0xFF000000);
-                boolean hot = dragStop == k - 1
-                        || (mouseX >= sx - HANDLE_W - 1 && mouseX <= sx
-                            && mouseY >= yb - 6 && mouseY <= yb + 6);
-                drawStopHandle(g, sx - HANDLE_W, yb, hot);
+                Ui.roundRect(g, edges[k] - 2, sy - 2, 4, STRIP_H + 4, 2, hot == k - 1 ? Ui.SELECTED : Ui.TEXT);
             }
         }
 
-        // The floating dragged segment (follows the mouse; sideways = removal preview).
+        // The floating dragged segment (follows the mouse; pulled off the bar = removal preview).
         if (dragSeg >= 0 && dragSegMoved) {
-            int fx = dragOut ? (int) (dragMouseX - STRIP_W / 2.0) : sx;
-            int top = Math.max(BAR_H, dragVisualTop);
-            drawSegmentBody(g, dragSeg, fx, top, top + dragH);
-            outline(g, fx - 1, top - 1, STRIP_W + 2, dragH + 2, dragOut ? RED : WHITE);
+            int[] real = stripEdges(count);
+            int dw = Math.max(12, real[dragSeg + 1] - real[dragSeg]);
+            int left = (int) (dragMouseX - grabOffset);
+            int top = dragOut ? (int) (dragMouseY - STRIP_H / 2.0) : sy;
+            drawSegmentBody(g, dragSeg, left, left + dw, top, sizes.get(dragSeg));
+            outline(g, left - 1, top - 1, dw + 2, STRIP_H + 2, dragOut ? Ui.MISSING : Ui.TEXT);
         }
 
-        renderStripLabels(g, count, edges);
-    }
-
-    /** START / END captions over and under the strip, and the strip's hint lines. */
-    private void renderStripCaptions(GuiGraphicsExtractor g) {
-        int sx = stripX(), sy = stripY();
-        g.text(this.font, "START", sx + (STRIP_W - this.font.width("START")) / 2, sy - 10, Ui.HINT);
-        g.text(this.font, "END", sx + (STRIP_W - this.font.width("END")) / 2, sy + stripH + 3, Ui.HINT);
-        int hy = sy + stripH + 15;
-        Ui.hint(g, this.font, rightX(), hy, RIGHT_W, "Drag edges to resize");
-        Ui.hint(g, this.font, rightX(), hy + 11, RIGHT_W, "↑ ↓ move · Del remove");
-    }
-
-    /** A sideways "house" pentagon whose point touches the boundary line. Hot = yellow. */
-    private void drawStopHandle(GuiGraphicsExtractor g, int x, int yb, boolean hot) {
-        int body = 6;   // rectangular part
-        int color = hot ? 0xFFFFE34D : 0xFFE0E0E0;
-        // Black backing one px larger for contrast.
-        g.fill(x - 1, yb - 5, x + body + 1, yb + 5, 0xFF000000);
-        for (int i = 0; i < 4; i++) {
-            g.fill(x + body + i, yb - 4 + i, x + body + i + 1, yb + 5 - i, 0xFF000000);
-        }
-        g.fill(x, yb - 4, x + body, yb + 4, color);
-        for (int i = 0; i < 4; i++) {
-            g.fill(x + body + i, yb - 3 + i, x + body + i + 1, yb + 4 - i, color);
+        int hy = sy + STRIP_H + 5;
+        for (String line : wrap("Drag a white bar to resize the blocks either side of it. Drag a block along "
+                + "the bar to move it, off the bar to remove it.", len)) {
+            Ui.text(g, this.font, line, sx, hy, Ui.HINT);
+            hy += this.font.lineHeight + 1;
+            if (hy > sy + STRIP_H + 5 + 2 * (this.font.lineHeight + 1) - 1) break;
         }
     }
 
-    /**
-     * Block-name labels to the RIGHT of the strip: centred on their segment when possible, packed
-     * tightly (a couple of px) when squeezed, and never pushed outside the strip's vertical span —
-     * outer labels pin at the ends and inner ones stack against them.
-     */
-    private void renderStripLabels(GuiGraphicsExtractor g, int count, int[] edges) {
-        int gx = labelX(), gw = LABEL_W;
-        int top = stripY() + 1;
-        int bottom = stripY() + stripH - 8;
-        int[] ys = new int[count];
-        for (int k = 0; k < count; k++) {
-            int a = edges[Math.min(k, edges.length - 2)];
-            int b = edges[Math.min(k + 1, edges.length - 1)];
-            ys[k] = Math.max(top, Math.min(bottom, (a + b) / 2 - 4));
-        }
-        // Keep order with tight spacing, inside the strip: push down, pull back up, re-push.
-        for (int k = 1; k < count; k++) ys[k] = Math.max(ys[k], ys[k - 1] + LABEL_SPACING);
-        ys[count - 1] = Math.min(ys[count - 1], bottom);
-        for (int k = count - 2; k >= 0; k--) ys[k] = Math.min(ys[k], ys[k + 1] - LABEL_SPACING);
-        ys[0] = Math.max(ys[0], top);
-        for (int k = 1; k < count; k++) ys[k] = Math.max(ys[k], ys[k - 1] + LABEL_SPACING);
-
-        long now = System.currentTimeMillis();
-        for (int k = 0; k < count; k++) {
-            if (dragSeg == k && dragSegMoved) {
-                if (dragOut) continue;
-                ys[k] = Math.max(top, Math.min(bottom,
-                        (int) (dragMouseY - grabOffset) + 2)); // the label travels with the drag
-            }
-            if (ys[k] < BAR_H + 2 || ys[k] > viewBottom() - 8) continue;
-            String name = segNames.get(k);
-            int color = segMissing.get(k) ? RED : (k == selectedSeg ? WHITE : 0xFFE8E8E8);
-            int tw = this.font.width(name);
-            if (tw <= gw - 2) {
-                g.text(this.font, name, gx, ys[k], color);
-            } else {
-                // Auto-scrolling marquee for names wider than the gutter.
-                int span = tw - (gw - 2) + 12;
-                int off = (int) ((now / 40) % (span * 2L));
-                if (off > span) off = span * 2 - off; // bounce back
-                g.enableScissor(gx, ys[k] - 1, gx + gw, ys[k] + 9);
-                g.text(this.font, name, gx - off, ys[k], color);
-                g.disableScissor();
-            }
-        }
-    }
-
-    private void drawSegmentBody(GuiGraphicsExtractor g, int k, int sx, int top, int bot) {
-        if (bot <= top) return;
+    /** One block of the bar from {@code left} to {@code right}: its texture, share and name. */
+    private void drawSegmentBody(GuiGraphicsExtractor g, int k, int left, int right, int top, double share) {
+        if (right <= left) return;
         PaletteSegment seg = editing.segments.get(k);
+        int bot = top + STRIP_H;
         int clipTop = Math.max(BAR_H + 1, top), clipBot = Math.min(viewBottom(), bot);
         if (clipBot <= clipTop) return;
-        g.enableScissor(sx, clipTop, sx + STRIP_W, clipBot);
+        g.enableScissor(left, clipTop, right, clipBot);
         if (seg.isAutomatic()) {
             int tint = k < segTints.size() ? segTints.get(k) : 0;
+            g.fill(left, top, right, bot, Ui.CARD);
             for (int yy = top; yy < bot; yy += 16) {
-                for (int xx = sx; xx < sx + STRIP_W; xx += 16) {
+                for (int xx = left; xx < right; xx += 16) {
                     PaletteListPanel.drawCrosshatch(g, xx, yy, 16, tint);
                 }
             }
@@ -1632,23 +1734,36 @@ public class PaletteEditScreen extends Screen {
             ItemStack st = segStacks.get(k);
             Block b = Gradient.blockOfItemId(seg.block);
             int avg = b == null ? 0x808080 : BlockTextures.gradientValue(b, b, GradientMode.COLOR, 1.0);
-            g.fill(sx, top, sx + STRIP_W, bot, 0xFF000000 | (avg & 0xFFFFFF));
+            g.fill(left, top, right, bot, 0xFF000000 | (avg & 0xFFFFFF));
             if (!st.isEmpty()) {
                 for (int row = 0; top - 16 + row * ISO_UP < bot; row++) {
                     float yy = top - 16 + row * ISO_UP;
-                    for (int col = 0; col * 2 * ISO_X < STRIP_W + 16; col++) {
+                    for (int col = 0; col * 2 * ISO_X < (right - left) + 16; col++) {
                         g.pose().pushMatrix();
-                        g.pose().translate(sx - 16 + col * 2 * ISO_X + (row % 2) * ISO_X, yy);
+                        g.pose().translate(left - 16 + col * 2 * ISO_X + (row % 2) * ISO_X, yy);
                         g.item(st, 0, 0);
                         g.pose().popMatrix();
                     }
                 }
             }
         }
+        // The share and the name, on small dark chips so they read over any texture.
+        int w = right - left;
+        String pctText = Math.round(share * 100) + "%";
+        if (w >= this.font.width(pctText) + 8) {
+            g.fill(left + 3, top + 3, left + 7 + this.font.width(pctText), top + 5 + this.font.lineHeight, 0xD00D1016);
+            Ui.text(g, this.font, pctText, left + 5, top + 4, Ui.TEXT);
+        }
+        String name = this.font.plainSubstrByWidth(segNames.get(k), w - 10);
+        if (!name.isEmpty() && w >= 24) {
+            int ny = top + 7 + this.font.lineHeight;
+            g.fill(left + 3, ny - 1, left + 7 + this.font.width(name), ny + 1 + this.font.lineHeight, 0xD00D1016);
+            Ui.text(g, this.font, name, left + 5, ny, segMissing.get(k) ? Ui.MISSING : Ui.HINT);
+        }
         g.disableScissor();
-        if (segMissing.get(k)) outline(g, sx, top, STRIP_W, bot - top, RED);
         if (k == selectedSeg && (dragSeg != k || !dragSegMoved)) {
-            outline(g, sx - 1, top - 1, STRIP_W + 2, bot - top + 2, WHITE);
+            outline(g, left, top, w, STRIP_H, Ui.TEXT);
+            outline(g, left + 1, top + 1, w - 2, STRIP_H - 2, Ui.TEXT);
         }
     }
 
@@ -1662,7 +1777,7 @@ public class PaletteEditScreen extends Screen {
         int count = editing.segments.size();
         if (count == 0) {
             String s = "Add blocks to preview";
-            g.text(this.font, this.font.plainSubstrByWidth(s, w - 8),
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(s, w - 8),
                     x + Math.max(4, (w - this.font.width(s)) / 2), y + h / 2 - 4, YELLOW);
         } else {
             g.enableScissor(x + 1, Math.max(BAR_H + 1, y + 1), x + w - 1, Math.min(viewBottom(), y + h - 1));
@@ -1690,7 +1805,7 @@ public class PaletteEditScreen extends Screen {
         if (adjacentAutos) {
             int hy = sy + 11;
             for (String line : wrap("Auto segments next to each other may pick the same block.", w)) {
-                g.text(this.font, line, x, hy, Ui.ATTENTION);
+                Ui.text(g, this.font, line, x, hy, Ui.ATTENTION);
                 hy += 10;
             }
         }
@@ -1944,7 +2059,7 @@ public class PaletteEditScreen extends Screen {
         g.nextStratum();
         g.fill(0, 0, this.width, this.height, 0xD0000000);
         if (editing.segments.isEmpty()) {
-            g.text(this.font, "Add blocks to preview", this.width / 2 - 60, this.height / 2, YELLOW);
+            Ui.text(g, this.font, "Add blocks to preview", this.width / 2 - 60, this.height / 2, YELLOW);
         } else if (expandedPreview == 2) {
             drawNoisePreview(g, 30, 35, this.width - 60, this.height - 70, 2f);
         } else {
@@ -1957,7 +2072,7 @@ public class PaletteEditScreen extends Screen {
         g.pose().translate(bx + (CLOSE_X_SIZE - 2f * this.font.width("✗")) / 2f,
                 10 + (CLOSE_X_SIZE - 2f * this.font.lineHeight) / 2f);
         g.pose().scale(2f, 2f);
-        g.text(this.font, "✗", 0, 0, hover ? YELLOW : WHITE);
+        Ui.text(g, this.font, "✗", 0, 0, hover ? YELLOW : WHITE);
         g.pose().popMatrix();
     }
 
@@ -2010,7 +2125,7 @@ public class PaletteEditScreen extends Screen {
         g.fill(x, y, x + w + 8, y + h, 0xF0101010);
         outline(g, x, y, w + 8, h, 0x80FFE34D);
         for (int i = 0; i < lines.size(); i++) {
-            g.text(this.font, lines.get(i), x + 4, y + 4 + i * 10, YELLOW);
+            Ui.text(g, this.font, lines.get(i), x + 4, y + 4 + i * 10, YELLOW);
         }
     }
 
@@ -2039,13 +2154,13 @@ public class PaletteEditScreen extends Screen {
         g.fill(b[0], b[1], b[0] + b[2], b[1] + b[3], 0xF0202020);
         outline(g, b[0], b[1], b[2], b[3], WHITE);
         String msg = "Discard unsaved changes?";
-        g.text(this.font, msg, b[0] + (b[2] - this.font.width(msg)) / 2, b[1] + 10, WHITE);
+        Ui.text(g, this.font, msg, b[0] + (b[2] - this.font.width(msg)) / 2, b[1] + 10, WHITE);
         for (boolean discard : new boolean[]{true, false}) {
             int[] r = confirmBtn(discard);
             boolean hover = inRect(r, mouseX, mouseY);
             g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], hover ? 0x60FFFFFF : 0x30FFFFFF);
             String label = discard ? "Discard" : "Keep editing";
-            g.text(this.font, label, r[0] + (r[2] - this.font.width(label)) / 2, r[1] + 5,
+            Ui.text(g, this.font, label, r[0] + (r[2] - this.font.width(label)) / 2, r[1] + 5,
                     discard ? RED : WHITE);
         }
     }

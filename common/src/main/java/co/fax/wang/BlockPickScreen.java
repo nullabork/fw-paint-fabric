@@ -121,11 +121,12 @@ public class BlockPickScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mouseX = g.mouseX(), mouseY = g.mouseY();
         g.fill(0, 0, this.width, this.height, Ui.BACKDROP);
         Ui.section(g, this.font, px, 12, pw, "Show marker as a block",
                 current.isEmpty() ? "none" : Gradient.toolDisplayName(current));
-        super.extractRenderState(g, mouseX, mouseY, partialTick);
+        super.extractRenderState(g);
         noneButton.render(g, this.font, mouseX, mouseY);
 
         Row hover = rowAt(mouseX, mouseY);
@@ -155,7 +156,7 @@ public class BlockPickScreen extends Screen {
         String foot = hover != null ? hover.name() + " · LMB show the marker as this"
                 : shown.isEmpty() ? "No block matches the filter"
                 : "A preview only: nothing is placed · Esc cancel";
-        g.text(this.font, this.font.plainSubstrByWidth(foot, pw), px, this.height - 12,
+        Ui.text(g, this.font, this.font.plainSubstrByWidth(foot, pw), px, this.height - 12,
                 hover != null ? Ui.TEXT : Ui.HINT);
     }
 

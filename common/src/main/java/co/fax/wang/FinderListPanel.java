@@ -1,5 +1,6 @@
 package co.fax.wang;
 
+import co.fax.wang.ui.Ui;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
@@ -130,7 +131,7 @@ public final class FinderListPanel {
                 g.fill(x + 21, ry + 2, x + 35, ry + 16, 0xFF000000 | e.rgb());
             }
             int color = selected ? GREEN : (hover ? WHITE : GREY);
-            g.text(font, font.plainSubstrByWidth(e.name(), w - (textX - x) - 4), textX, ry + 5, color);
+            Ui.text(g, font, font.plainSubstrByWidth(e.name(), w - (textX - x) - 4), textX, ry + 5, color);
         }
 
         // Insertion marker: a bar in the picked colour at the row boundary where it would sort.
