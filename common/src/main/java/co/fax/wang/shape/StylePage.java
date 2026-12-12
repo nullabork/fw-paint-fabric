@@ -34,6 +34,19 @@ final class StylePage {
             new Swatch("yellow", 0xFFE14D), new Swatch("green", 0x55DD55), new Swatch("cyan", 0x4DD9E6),
             new Swatch("blue", 0x60A0FF), new Swatch("purple", 0xB57BFF)};
 
+    /** The eight marker colours (RGB), in the order they are offered. */
+    static int[] colors() {
+        int[] out = new int[COLORS.length];
+        for (int i = 0; i < out.length; i++) out[i] = COLORS[i].rgb();
+        return out;
+    }
+
+    static String[] colorNames() {
+        String[] out = new String[COLORS.length];
+        for (int i = 0; i < out.length; i++) out[i] = COLORS[i].name();
+        return out;
+    }
+
     /** The eye: opens this page. */
     private static final MarkerToolbar.Icon EYE = MarkerToolbar.pixels(new String[]{
             ".......", "..XXX..", ".X...X.", "X..X..X", ".X...X.", "..XXX..", "......."}, 0.085);

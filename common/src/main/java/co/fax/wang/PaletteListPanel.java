@@ -156,13 +156,8 @@ public final class PaletteListPanel {
                 && mouseY >= y && mouseY < y + h;
         boolean inUse = p.id.equals(activeId);
 
-        if (selected) g.fill(x, ry, x + w, ry + ROW_H, Ui.SELECTED_FILL);
-        else if (hover) g.fill(x, ry, x + w, ry + ROW_H, Ui.HOVER);
-        Ui.outline(g, x, ry, w, ROW_H, e.missing() ? Ui.MISSING : ROW_LINE);
-        if (selected) {
-            Ui.outline(g, x, ry, w, ROW_H, Ui.SELECTED);
-            Ui.outline(g, x + 1, ry + 1, w - 2, ROW_H - 2, Ui.SELECTED);
-        }
+        if (selected) Ui.selected(g, x, ry, w, ROW_H, Ui.ACCENT_USING);
+        else Ui.card(g, x, ry, w, ROW_H, hover);
 
         // Left: sprites (gradients, overlapped to fit) or the grid thumbnail (patterns).
         boolean isPattern = p.kind == co.fax.wang.palette.PaletteKind.PATTERN;
@@ -188,18 +183,18 @@ public final class PaletteListPanel {
         if (inUse) {
             String t = "● in use";
             tx -= font.width(t);
-            g.text(font, t, tx, textY, Ui.IN_USE);
+            Ui.text(g, font, t, tx, textY, Ui.IN_USE);
             tx -= 6;
         }
         if (e.missing()) {
             String t = e.missingNames().size() + " missing";
             tx -= font.width(t);
-            g.text(font, t, tx, textY, Ui.MISSING);
+            Ui.text(g, font, t, tx, textY, Ui.MISSING);
             tx -= 6;
         }
         int nameX = x + PAD + iconsW + 6;
         String name = font.plainSubstrByWidth(p.name, Math.max(0, tx - nameX));
-        g.text(font, name, nameX, textY, e.missing() ? Ui.MISSING : Ui.TEXT);
+        Ui.text(g, font, name, nameX, textY, e.missing() ? Ui.MISSING : Ui.TEXT);
     }
 
     /** The 16×16 crosshatch (a gui-atlas sprite: textures/gui/sprites/crosshatch.png). */
@@ -223,7 +218,7 @@ public final class PaletteListPanel {
      * colours them fully — used for the editor's representative Automatic-segment colours.
      */
     public static void drawCrosshatch(GuiGraphicsExtractor g, int x, int y, int size, int tint) {
-        g.blitSprite(net.minecraft.client.renderer.RenderPipelines.GUI_TEXTURED, CROSSHATCH,
+        g.blitSprite(net.minecraft.client.gui.GuiPipeline.TEXTURED, CROSSHATCH,
                 x, y, size, size, tint == 0 ? PLAIN_TINT : tint);
     }
 

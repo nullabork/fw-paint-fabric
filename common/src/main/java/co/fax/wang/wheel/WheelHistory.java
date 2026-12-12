@@ -127,7 +127,7 @@ final class WheelHistory {
     static ItemStack icon(WheelPress p) {
         if (!BLOCK.equals(p.kind)) return null;
         Block b = Gradient.blockOfItemId(p.value);
-        return b == null ? null : new ItemStack(b.asItem());
+        return b == null ? null : new ItemStack(Gradient.itemOfBlock(b));
     }
 
     /** The name to show: a palette's current name (it may have been renamed), else the stored one. */

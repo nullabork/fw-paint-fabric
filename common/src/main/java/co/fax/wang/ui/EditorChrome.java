@@ -25,23 +25,30 @@ public final class EditorChrome {
 
     private final String kind; // upper-case crumb, "PALETTE" / "PATTERN"
     private int backX, backW, slashX, kindX, nameX, nameW, noteX, cancelX, cancelW, saveX, saveW;
-    private int screenW;
+    private int x0, y0, barW;
 
     public EditorChrome(String kind) {
         this.kind = kind.toUpperCase(java.util.Locale.ROOT);
     }
 
-    /** Lay the bar out for a screen {@code screenW} wide (call from the host's init). */
+    /** Lay the bar out across a whole screen {@code screenW} wide (call from the host's init). */
     public void layout(Font font, int screenW) {
-        this.screenW = screenW;
-        backX = PAD;
+        layout(font, 0, 0, screenW);
+    }
+
+    /** Lay the bar out along the top of a panel at ({@code x0}, {@code y0}), {@code w} wide. */
+    public void layout(Font font, int x0, int y0, int w) {
+        this.x0 = x0;
+        this.y0 = y0;
+        this.barW = w;
+        backX = x0 + PAD;
         backW = font.width(BACK);
         slashX = backX + backW + GAP;
         kindX = slashX + font.width("/") + GAP;
         nameX = kindX + font.width(kind) + GAP + 2;
         saveW = font.width("Save") + 16;
         cancelW = font.width("Cancel") + 12;
-        saveX = screenW - PAD - saveW;
+        saveX = x0 + w - PAD - saveW;
         cancelX = saveX - 4 - cancelW;
         // The name box takes what's left after leaving room for the unsaved note.
         int room = cancelX - GAP - nameX;
@@ -51,7 +58,7 @@ public final class EditorChrome {
     }
 
     public int nameX() { return nameX; }
-    public int nameY() { return (H - NAME_H) / 2; }
+    public int nameY() { return y0 + (H - NAME_H) / 2; }
     public int nameW() { return nameW; }
 
     /**
@@ -59,28 +66,29 @@ public final class EditorChrome {
      * {@code error} (red) replaces the unsaved note when set, e.g. a duplicate name.
      */
     public void render(GuiGraphicsExtractor g, Font font, int mouseX, int mouseY, boolean dirty, String error) {
-        g.fill(0, 0, screenW, H, 0xF01A1A1A);
-        g.fill(0, H, screenW, H + 1, Ui.LINE);
-        int ty = (H - font.lineHeight) / 2 + 1;
-        boolean backHover = Ui.inside(mouseX, mouseY, backX - 2, 0, backW + 4, H);
-        g.text(font, BACK, backX, ty, backHover ? Ui.TEXT : Ui.HINT);
-        g.text(font, "/", slashX, ty, Ui.DIM);
-        g.text(font, kind, kindX, ty, Ui.HINT);
+        g.fill(x0, y0 + H, x0 + barW, y0 + H + 1, Ui.LINE);
+        int ty = y0 + (H - font.lineHeight) / 2 + 1;
+        boolean backHover = Ui.inside(mouseX, mouseY, backX - 2, y0, backW + 4, H);
+        Ui.text(g, font, BACK, backX, ty, backHover ? Ui.TEXT : Ui.HINT);
+        Ui.text(g, font, "/", slashX, ty, Ui.DIM);
+        Ui.text(g, font, kind, kindX, ty, Ui.DIM);
+        // The name box's well (the host puts a borderless text box inside it).
+        Ui.roundOutline(g, nameX, nameY(), nameW, NAME_H, 3, Ui.BORDER, Ui.WELL);
         int room = cancelX - GAP - noteX;
         if (error != null && !error.isEmpty()) {
-            g.text(font, font.plainSubstrByWidth(error, room), noteX, ty, Ui.MISSING);
+            Ui.text(g, font, font.plainSubstrByWidth(error, room), noteX, ty, Ui.MISSING);
         } else if (dirty) {
             String note = font.width("● unsaved changes") <= room ? "● unsaved changes"
                     : font.width("● unsaved") <= room ? "● unsaved" : "●";
-            if (font.width(note) <= room) g.text(font, note, noteX, ty, Ui.ATTENTION);
+            if (font.width(note) <= room) Ui.text(g, font, note, noteX, ty, Ui.ATTENTION);
         }
-        int by = (H - BTN_H) / 2;
+        int by = y0 + (H - BTN_H) / 2;
         plainButton(g, font, cancelX, by, cancelW, BTN_H, "Cancel", Ui.TEXT, mouseX, mouseY);
         primaryButton(g, font, saveX, by, saveW, BTN_H, "Save", mouseX, mouseY);
     }
 
     public Hit click(double mx, double my) {
-        if (my < 0 || my >= H) return Hit.NONE;
+        if (my < y0 || my >= y0 + H) return Hit.NONE;
         if (mx >= backX - 2 && mx < backX + backW + 2) return Hit.BACK;
         if (mx >= cancelX && mx < cancelX + cancelW) return Hit.CANCEL;
         if (mx >= saveX && mx < saveX + saveW) return Hit.SAVE;
@@ -98,13 +106,10 @@ public final class EditorChrome {
                               String title, String note, int reserveRight) {
         int nx = x;
         if (num != null) {
-            g.text(font, num, x, y, Ui.SELECTED);
+            Ui.text(g, font, num, x, y, Ui.SELECTED);
             nx = x + font.width(num) + 5;
         }
-        int out = Ui.section(g, font, nx, y, Math.max(0, x + w - reserveRight - nx), title, note);
-        // Run the rule under the number and the reserved space too, so it spans the column.
-        g.fill(x, y + font.lineHeight + 1, x + w, y + font.lineHeight + 2, Ui.LINE);
-        return out;
+        return Ui.section(g, font, nx, y, Math.max(0, x + w - reserveRight - nx), title, note);
     }
 
     /** A 1px dashed outline (the pinned Auto rows, "wildcard" things). */
@@ -125,17 +130,16 @@ public final class EditorChrome {
     public static void primaryButton(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
                                      String label, int mouseX, int mouseY) {
         boolean hover = Ui.inside(mouseX, mouseY, x, y, w, h);
-        g.fill(x, y, x + w, y + h, hover ? 0xFF5584E6 : 0xFF3D6FD9);
-        g.text(font, label, x + (w - font.width(label)) / 2, y + (h - font.lineHeight) / 2 + 1, 0xFFFFFFFF);
+        Ui.roundRect(g, x, y, w, h, 3, hover ? Ui.SELECTED_HOVER : Ui.SELECTED);
+        Ui.text(g, font, label, x + (w - font.width(label)) / 2, y + (h - font.lineHeight) / 2 + 1, Ui.ON_SELECTED);
     }
 
-    /** A plain outlined button; pass {@link Ui#MISSING} as {@code color} for a destructive one. */
+    /** A plain button; pass {@link Ui#MISSING} as {@code color} for a destructive one. */
     public static void plainButton(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
                                    String label, int color, int mouseX, int mouseY) {
         boolean hover = Ui.inside(mouseX, mouseY, x, y, w, h);
-        if (hover) g.fill(x, y, x + w, y + h, Ui.HOVER);
-        Ui.outline(g, x, y, w, h, Ui.BORDER);
+        Ui.roundRect(g, x, y, w, h, 3, hover ? Ui.CARD_HOVER : Ui.CARD);
         String l = font.plainSubstrByWidth(label, w - 4);
-        g.text(font, l, x + (w - font.width(l)) / 2, y + (h - font.lineHeight) / 2 + 1, color);
+        Ui.text(g, font, l, x + (w - font.width(l)) / 2, y + (h - font.lineHeight) / 2 + 1, color);
     }
 }

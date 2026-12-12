@@ -261,6 +261,48 @@ class ShapeMarkerTest {
         assertEquals(LineShape.Dig.OFF, ShapeStore.decodeLine(ShapeStore.encodeLine(LineShape.box(in, out))).dig);
     }
 
+    @Test
+    void theClusterStepsAsideFromDragHandles() {
+        // A selected box's handles: its two face nodes and its width / depth cubes. From anywhere
+        // round it, none of the three cluster cubes sits over one of them, and it never jumps far.
+        LineShape l = LineShape.box(new BlockPos(0, 0, 0), new BlockPos(8, 5, 7));
+        l.avoid = java.util.List.of(l.curve.nodes.get(0).p, l.curve.nodes.get(1).p, l.widthNode(), l.depthNode());
+        int stepped = 0;
+        for (double ring : new double[]{2, 5, 12}) {
+            for (double h : new double[]{1.62, 4, 9}) {
+                for (int k = 0; k <= 400; k++) {
+                    double a = k * Math.PI * 2 / 400;
+                    Vec3 eye = new Vec3(4.5 + Math.cos(a) * (6.5 + ring), h, 4 + Math.sin(a) * (6.5 + ring));
+                    LineShape plain = LineShape.box(new BlockPos(0, 0, 0), new BlockPos(8, 5, 7));
+                    plain.aimControls(eye, false);
+                    plain.slideControls(10);
+                    l.aimControls(eye, false);
+                    l.slideControls(10);
+                    Vec3[] cs = l.controls(eye);
+                    if (cs[1].distanceTo(plain.controls(eye)[1]) > 0.5) stepped++;
+                    for (Vec3 cube : cs) {
+                        double dc = cube.distanceTo(eye);
+                        for (Vec3 p : l.avoid) {
+                            double dp = p.distanceTo(eye);
+                            Vec3 seen = eye.add(p.subtract(eye).scale(dc / dp));
+                            assertTrue(seen.distanceTo(cube) >= 0.4, "cube " + cube + " over handle " + p + " from " + eye);
+                        }
+                    }
+                    assertTrue(cs[1].distanceTo(plain.controls(eye)[1]) <= 4.5, "stepped too far from " + eye);
+                }
+            }
+        }
+        assertTrue(stepped > 0, "the walk should have met a handle at least once");
+        // With nothing to avoid it is exactly where it always was.
+        l.avoid = java.util.List.of();
+        Vec3 eye = new Vec3(20, 1.62, 4);
+        LineShape plain = LineShape.box(new BlockPos(0, 0, 0), new BlockPos(8, 5, 7));
+        plain.aimControls(eye, false);
+        l.aimControls(eye, false);
+        l.slideControls(10);
+        assertTrue(l.controls(eye)[1].distanceTo(plain.controls(eye)[1]) < 1e-6);
+    }
+
     // ---- drawn profiles ---------------------------------------------------------------------
 
     /** An L drawn on a wall facing Z: three cells up, and a foot beside the bottom one. */

@@ -295,6 +295,13 @@ public final class ShapeMarkers {
             if (barHover) {
                 MarkerToolbar.press();
                 clickTaken = true;
+            } else if (cog instanceof LineShape marker) {
+                // The cog opens the marker's settings window (everything in the marker modes;
+                // only its gradient and look while painting with Gradient).
+                MarkerToolbar.close();
+                touch(cog);
+                mc.setScreenAndShow(new MarkerWindow(marker, pm.isMarker()));
+                clickTaken = true;
             } else if (cog != null) {
                 MarkerToolbar.toggle(cog, specFor(cog, pm));
                 touch(cog);
@@ -411,7 +418,9 @@ public final class ShapeMarkers {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null) return;
         PlacementMode pm = Gradient.currentPlacement(mc);
-        boolean handles = Gradient.holdingPaintTool(mc) && mc.gui.screen() == null;
+        // The settings window leaves the markers' controls drawn: its changes show on them live.
+        boolean handles = Gradient.holdingPaintTool(mc)
+                && (mc.gui.screen() == null || mc.gui.screen() instanceof MarkerWindow);
         LineMarkers.render(col, cam, handles, pm);
         if (handles) MarkerToolbar.render(col, cam);
     }

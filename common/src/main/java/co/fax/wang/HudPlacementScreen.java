@@ -7,7 +7,6 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.Mth;
 
 /**
  * Nudge-button screen for moving the HUD, opened from Settings › HUD › "Move HUD…". Four arrow
@@ -58,26 +57,27 @@ public class HudPlacementScreen extends Screen {
     private void move(int signX, int signY) {
         GradientConfig cfg = ConfigManager.get();
         int step = cfg.hudIncrement();
-        cfg.hudX = Mth.clamp(cfg.hudX + signX * step, 0, Math.max(0, this.width - 10));
-        cfg.hudY = Mth.clamp(cfg.hudY + signY * step, 0, Math.max(0, this.height - 20));
+        cfg.hudX = Math.clamp(cfg.hudX + signX * step, 0, Math.max(0, this.width - 10));
+        cfg.hudY = Math.clamp(cfg.hudY + signY * step, 0, Math.max(0, this.height - 20));
         ConfigManager.save();
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mouseX = g.mouseX(), mouseY = g.mouseY();
         GradientConfig cfg = ConfigManager.get();
         int x = cfg.hudX, y = cfg.hudY;
         int[] size;
         if (cfg.paintTool.isEmpty()) {
             String line = HudOverlay.noToolLine();
-            g.text(this.font, line, x, y, Ui.ATTENTION);
+            Ui.text(g, this.font, line, x, y, Ui.ATTENTION);
             size = new int[] {this.font.width(line), this.font.lineHeight};
         } else {
             // The configured mode, not the held-tool one: the screen is open, so nothing is held.
             size = HudOverlay.drawHud(g, x, y, cfg.placementMode);
         }
         Ui.outline(g, x - 3, y - 3, size[0] + 6, size[1] + 5, HIGHLIGHT);
-        super.extractRenderState(g, mouseX, mouseY, partialTick); // buttons on top
+        super.extractRenderState(g); // buttons on top
     }
 
     @Override

@@ -119,6 +119,21 @@ final class MarkerToolbar {
     private static double gapNow;
     private static Vec3 leaderEnd;
 
+    // Where the bar was put when it opened. It stays there while it is open, however the marker
+    // changes under it (a different curve, a tighter bend, a new size): only walking moves it.
+    private static Vec3 pinCog;
+    private static int pinSide = -1;
+    /** The bar's width and height, and each row's left edge, in button-scale units. */
+    private static double pinW, pinH;
+    private static double[] pinRowLeft;
+
+    /** Forget where the bar was put (it opened, closed, or turned to another page). */
+    private static void unpin() {
+        pinCog = null;
+        pinSide = -1;
+        pinRowLeft = null;
+    }
+
     static boolean isOpen(Object o) {
         return owner != null && owner.equals(o);
     }
@@ -138,6 +153,7 @@ final class MarkerToolbar {
         hover = -1;
         stylePage = false;
         physicsPage = false;
+        unpin();
         if (s != null && s.title() != null) MarkerText.say(s.title());
     }
 
@@ -156,6 +172,7 @@ final class MarkerToolbar {
         stylePage = on;
         physicsPage = false;
         hover = -1;
+        pinRowLeft = null; // another page: new rows, same spot
     }
 
     /** Whether the open toolbar is on its Physics page. */
@@ -168,6 +185,7 @@ final class MarkerToolbar {
         physicsPage = on;
         stylePage = false;
         hover = -1;
+        pinRowLeft = null;
     }
 
     static void close() {
@@ -177,6 +195,7 @@ final class MarkerToolbar {
         stylePage = false;
         physicsPage = false;
         centres.clear();
+        unpin();
     }
 
     /** This tick's description of the open marker; null (gone / not editable now) closes it. */
@@ -250,19 +269,31 @@ final class MarkerToolbar {
     private static void layout(Minecraft mc) {
         centres.clear();
         Vec3 eye = Raycast.eye(mc);
+        if (pinCog == null) pinCog = spec.cog();
+        Vec3 cog = pinCog;
         Vec3[] ax = axes(mc);
-        double scale = Math.max(1, Math.min(3, eye.distanceTo(spec.cog()) / 12));
+        double scale = Math.max(1, Math.min(3, eye.distanceTo(cog) / 12));
         size = BTN * scale;
         double gap = GAP * scale;
         gapNow = gap;
         int rows = spec.rows().size();
-        double h = rows * size + (rows - 1) * gap;
-        double w = 0;
-        for (List<Button> row : spec.rows()) w = Math.max(w, row.size() * size + (row.size() - 1) * gap);
+        if (pinRowLeft == null || pinRowLeft.length != rows) {
+            // The bar's size and each row's left edge are fixed here, so a row that gains or loses
+            // buttons later grows to the right and the buttons already under the crosshair stay put.
+            pinH = rows * BTN + (rows - 1) * GAP;
+            pinW = 0;
+            pinRowLeft = new double[rows];
+            for (int r = 0; r < rows; r++) {
+                int n = spec.rows().get(r).size();
+                double rw = n * BTN + (n - 1) * GAP;
+                pinW = Math.max(pinW, rw);
+                pinRowLeft[r] = -rw / 2;
+            }
+        }
+        double h = pinH * scale, w = pinW * scale;
         // Right next to the cog (on screen: above, below, right, left of it — the first that hides
         // no control, else the one that hides the fewest), so opening it never means flying off to
         // find it. The cog sits between you and the marker, so some control is often behind.
-        Vec3 cog = spec.cog();
         double near = Gizmo.CTRL_HALF + NEAR * scale;
         Vec3 up = ax[1], right = ax[0];
         Vec3[][] tries = {
@@ -271,23 +302,24 @@ final class MarkerToolbar {
                 {cog.add(right.scale(near + w / 2)), right.scale(-w / 2)},
                 {cog.add(right.scale(-near - w / 2)), right.scale(w / 2)},
         };
-        Vec3[] pick = tries[0];
-        int fewest = Integer.MAX_VALUE;
-        for (Vec3[] t : tries) {
-            int hidden = controlsBehind(eye, t[0], ax, w / 2, h / 2);
-            if (hidden < fewest) {
-                fewest = hidden;
-                pick = t;
+        if (pinSide < 0) {
+            int fewest = Integer.MAX_VALUE;
+            for (int t = 0; t < tries.length; t++) {
+                int hidden = controlsBehind(eye, tries[t][0], ax, w / 2, h / 2);
+                if (hidden < fewest) {
+                    fewest = hidden;
+                    pinSide = t;
+                }
             }
         }
+        Vec3[] pick = tries[pinSide];
         Vec3 c = pick[0];
         leaderEnd = c.add(pick[1]);
         for (int r = 0; r < rows; r++) {
             List<Button> row = spec.rows().get(r);
-            double rw = row.size() * size + (row.size() - 1) * gap;
             Vec3 rc = c.add(ax[1].scale(h / 2 - size / 2 - r * (size + gap)));
-            for (int i = 0; i < row.size(); i++) {
-                centres.add(rc.add(ax[0].scale(-rw / 2 + size / 2 + i * (size + gap))));
+            for (int k = 0; k < row.size(); k++) {
+                centres.add(rc.add(ax[0].scale(pinRowLeft[r] * scale + size / 2 + k * (size + gap))));
             }
         }
     }
@@ -298,7 +330,7 @@ final class MarkerToolbar {
      * crosshair moves over its buttons; it only shifts when you walk.
      */
     private static Vec3[] axes(Minecraft mc) {
-        Vec3 f = spec.cog().subtract(Raycast.eye(mc));
+        Vec3 f = (pinCog != null ? pinCog : spec.cog()).subtract(Raycast.eye(mc));
         if (f.lengthSqr() < 1e-6) return Gizmo.cameraAxes(mc);
         f = f.normalize();
         Vec3 right = f.cross(new Vec3(0, 1, 0));

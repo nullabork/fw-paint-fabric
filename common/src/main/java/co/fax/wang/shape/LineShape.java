@@ -193,11 +193,26 @@ public final class LineShape {
 
     /** Reverse the line: start and end swap, the curve and every node's size stay put. */
     public void reverse() {
+        // One handle per piece: each piece's control point stays where it is, re-based onto the
+        // node that now starts the piece.
+        Vec3[] controls = null;
+        if (curve.mode == LineCurve.Mode.ONE_HANDLE) {
+            controls = new Vec3[curve.segments()];
+            for (int i = 0; i < controls.length; i++) {
+                controls[i] = curve.nodes.get(i).p.add(curve.nodes.get(i).out);
+            }
+        }
         java.util.Collections.reverse(curve.nodes);
         for (LineCurve.Node n : curve.nodes) {
             Vec3 in = n.in;
             n.in = n.out;
             n.out = in;
+        }
+        if (controls != null) {
+            for (int j = 0; j < controls.length; j++) {
+                LineCurve.Node n = curve.nodes.get(j);
+                n.out = controls[controls.length - 1 - j].subtract(n.p);
+            }
         }
         markDirty();
     }
@@ -693,6 +708,76 @@ public final class LineShape {
         if (!hold) heldEye = null;
         else if (heldEye == null) heldEye = eye;
         if (hold && ctrlGoal >= 0 && ctrlGoal <= n - 1) return;
+        aimAlong(eye, n);
+        aimShift(eye);
+    }
+
+    /**
+     * The points the cluster must not sit in front of (or behind) from where you stand: the
+     * marker's own drag handles. Set by {@link LineMarkers} each tick.
+     */
+    List<Vec3> avoid = List.of();
+    /** The cluster's sidestep off its usual spot, across and up your view, and where it is heading. */
+    private double shiftR, shiftU, shiftGoalR, shiftGoalU;
+    /** Sidesteps tried, nearest first (up before sideways before down), in CTRL_STEP units. */
+    private static final int[][] SHIFTS = {{0, 0}, {0, 1}, {1, 0}, {-1, 0}, {0, -1}, {1, 1}, {-1, 1}, {0, 2}, {2, 0},
+            {-2, 0}, {1, -1}, {-1, -1}, {2, 1}, {-2, 1}, {0, 3}, {3, 0}, {-3, 0}, {0, -2}, {2, 2}, {-2, 2}, {0, 4}};
+    static final double CTRL_STEP = 0.9;
+
+    /** The cluster's usual centre (before any sidestep) and the across / up directions of your view of it. */
+    private Vec3[] clusterBasis(Vec3 eye, double at) {
+        Vec3 c = faceSpot(eye);
+        if (c == null) c = besideAt(Math.max(0, at), eye, eyeInside(eye));
+        Vec3 f = c.subtract(eye);
+        Vec3 right = new Vec3(-f.z, 0, f.x); // f x up
+        right = right.lengthSqr() < 1e-6 ? new Vec3(1, 0, 0) : right.normalize();
+        Vec3 up = f.lengthSqr() < 1e-6 ? new Vec3(0, 1, 0) : right.cross(f).normalize();
+        if (up.y < 0) up = up.scale(-1);
+        return new Vec3[]{c, right, up};
+    }
+
+    /** Would the three cubes, sidestepped by (r, u), overlap one of the {@link #avoid} points as seen from {@code eye}? */
+    private boolean covers(Vec3[] basis, Vec3 eye, double r, double u, double margin) {
+        Vec3 centre = basis[0].add(basis[1].scale(r)).add(basis[2].scale(u));
+        for (int k = -1; k <= 1; k++) {
+            Vec3 cube = centre.add(basis[1].scale(k * CTRL_SPACING));
+            double dc = cube.distanceTo(eye);
+            for (Vec3 p : avoid) {
+                double dp = p.distanceTo(eye);
+                if (dp < 1e-3) continue;
+                // the point as it appears at the cube's distance
+                Vec3 seen = eye.add(p.subtract(eye).scale(dc / dp));
+                if (seen.distanceTo(cube) < 0.4 + 0.3 * dc / dp + margin) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Sidestep the cluster when it would sit over one of the marker's drag handles. */
+    private void aimShift(Vec3 eye) {
+        if (avoid.isEmpty()) {
+            shiftGoalR = shiftGoalU = 0;
+            return;
+        }
+        // Judged where the cluster is heading, so it is settled by the time it gets there.
+        Vec3[] basis = clusterBasis(eye, ctrlGoal);
+        boolean home = shiftGoalR == 0 && shiftGoalU == 0;
+        // Stay put while that still works; go home only once home is clear with room to spare.
+        if (home && !covers(basis, eye, 0, 0, 0)) return;
+        if (!home && !covers(basis, eye, 0, 0, 0.3)) {
+            shiftGoalR = shiftGoalU = 0;
+            return;
+        }
+        if (!home && !covers(basis, eye, shiftGoalR, shiftGoalU, 0)) return;
+        for (int[] s : SHIFTS) {
+            if (covers(basis, eye, s[0] * CTRL_STEP, s[1] * CTRL_STEP, 0.15)) continue;
+            shiftGoalR = s[0] * CTRL_STEP;
+            shiftGoalU = s[1] * CTRL_STEP;
+            return;
+        }
+    }
+
+    private void aimAlong(Vec3 eye, int n) {
         boolean inside = eyeInside(eye);
         int[] range = ctrlRange();
         int lo = range[0], hi = range[1];
@@ -730,6 +815,9 @@ public final class LineShape {
 
     /** Slide the cluster toward its goal ({@code dt} seconds since the last call). */
     public void slideControls(double dt) {
+        double ease = 1 - Math.exp(-Math.max(0, dt) * 10);
+        shiftR = Math.abs(shiftGoalR - shiftR) < 0.02 ? shiftGoalR : shiftR + (shiftGoalR - shiftR) * ease;
+        shiftU = Math.abs(shiftGoalU - shiftU) < 0.02 ? shiftGoalU : shiftU + (shiftGoalU - shiftU) * ease;
         if (ctrlGoal < 0) return;
         int last = samples().size() - 1;
         ctrlGoal = Math.min(last, ctrlGoal);
@@ -774,11 +862,9 @@ public final class LineShape {
     public Vec3[] controls(Vec3 eye) {
         if (ctrlAt < 0) aimControls(eye, false);
         if (heldEye != null) eye = heldEye; // held: it stays where it was when taken hold of
-        Vec3 c = faceSpot(eye);
-        if (c == null) c = besideAt(Math.max(0, ctrlAt), eye, eyeInside(eye));
-        Vec3 f = c.subtract(eye);
-        Vec3 right = new Vec3(-f.z, 0, f.x); // f × up
-        right = right.lengthSqr() < 1e-6 ? new Vec3(1, 0, 0) : right.normalize();
+        Vec3[] basis = clusterBasis(eye, ctrlAt);
+        Vec3 right = basis[1];
+        Vec3 c = basis[0].add(right.scale(shiftR)).add(basis[2].scale(shiftU));
         return new Vec3[]{c.subtract(right.scale(CTRL_SPACING)), c, c.add(right.scale(CTRL_SPACING))};
     }
 

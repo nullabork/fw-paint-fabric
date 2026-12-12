@@ -120,7 +120,9 @@ Performance (measured with `FWPAINT_PERF`, see `DebugRender`):
   player's position, never on where they look, so the cluster holds still under the crosshair.
   A drag or the open toolbar holds it where it was when taken hold of; while the line is being
   moved the held cluster moves rigidly with it, so an axis-locked move stays exactly on its
-  axis.
+  axis. When the cluster would sit over one of the marker's own drag handles as you see
+  it (a node, bend handle, or resize / twist cube), it steps aside across or up your view by the
+  smallest step that clears them, and comes back once its usual spot is clear with room to spare.
 - **Rotate node** (blue, globe icon): LMB toggles rotate mode for that line. Two gimbal rings are
   drawn round the whole line (radius = the line's furthest reach + 1), centred on the average of
   its nodes: green turns about the gimbal's Y axis, red about its X axis; a ring goes white under

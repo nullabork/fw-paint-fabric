@@ -107,6 +107,74 @@ public final class LineMarkers {
     /** Shape toolbar: the sphere, and the lid of a capped hollow shape. */
     private static final String[] SPHERE_GLYPH = {
             "..XXX..", ".X...X.", "X.....X", "XXXXXXX", "X.....X", ".X...X.", "..XXX.."};
+    // The five ways a line can bend, as 7 × 7 pictures.
+    private static final String[] CURVE_HANDLES_GLYPH = {
+            "X.....X", "X.....X", ".X...X.", "..XXX..", ".......", "XXXXXXX", "X.....X"};
+    private static final String[] CURVE_STRAIGHT_GLYPH = {
+            "......X", ".....X.", "....X..", "...X...", "..X....", ".X.....", "X......"};
+    private static final String[] CURVE_SMOOTH_GLYPH = {
+            ".......", ".XX....", "X..X...", "...X...", "...X..X", "....XX.", "......."};
+    private static final String[] CURVE_ONE_GLYPH = {
+            "...X...", "...X...", ".......", "..XXX..", ".X...X.", "X.....X", "X.....X"};
+    private static final String[] CURVE_PULLED_GLYPH = {
+            "X.X.X.X", ".......", ".......", ".XXXXX.", "X.....X", ".......", "......."};
+    private static final String[] LOOSER_GLYPH = {
+            ".......", ".......", ".......", "XXXXXXX", ".......", ".......", "......."};
+    private static final String[] TIGHTER_GLYPH = {
+            "...X...", "...X...", "...X...", "XXXXXXX", "...X...", "...X...", "...X..."};
+    private static final String[] TO_HANDLES_GLYPH = {
+            "X......", "X......", "X..X...", "X...X..", "XXXXXX.", "....X..", "...X..."};
+
+    private static String[] curveGlyph(LineCurve.Mode m) {
+        return switch (m) {
+            case HANDLES -> CURVE_HANDLES_GLYPH;
+            case STRAIGHT -> CURVE_STRAIGHT_GLYPH;
+            case SMOOTH -> CURVE_SMOOTH_GLYPH;
+            case ONE_HANDLE -> CURVE_ONE_GLYPH;
+            case PULLED -> CURVE_PULLED_GLYPH;
+        };
+    }
+
+    /**
+     * A line's Curve row: the five ways it can bend, then (Smooth only) looser / tighter, then
+     * "Turn into handles" where the shape can be kept exactly.
+     */
+    private static void curveButtons(LineShape l, List<MarkerToolbar.Button> row) {
+        LineCurve c = l.curve;
+        for (LineCurve.Mode m : LineCurve.Mode.values()) {
+            boolean on = c.mode == m;
+            row.add(new MarkerToolbar.Button(MarkerToolbar.pixels(curveGlyph(m), 0.085), on, false,
+                    "Curve: " + m.label() + " — " + m.description() + (on ? " (on)" : ""), () -> {
+                        c.setMode(m);
+                        l.markDirty();
+                        changed(l, "Line: curve " + m.label().toLowerCase(java.util.Locale.ROOT));
+                    }).inGroup("curve"));
+        }
+        if (c.mode == LineCurve.Mode.SMOOTH) {
+            int pct = (int) Math.round(c.tightness * 100);
+            row.add(new MarkerToolbar.Button(MarkerToolbar.pixels(LOOSER_GLYPH, 0.085), false, false,
+                    "Tightness " + pct + "% · LMB looser (" + Math.max(0, pct - 10) + "%)", () -> {
+                        c.tightness = Math.max(0, Math.round((c.tightness - 0.1) * 10) / 10.0);
+                        l.markDirty();
+                        changed(l, "Line: tightness " + (int) Math.round(c.tightness * 100) + "%");
+                    }).inGroup("tight"));
+            row.add(new MarkerToolbar.Button(MarkerToolbar.pixels(TIGHTER_GLYPH, 0.085), false, false,
+                    "Tightness " + pct + "% · LMB tighter (" + Math.min(100, pct + 10) + "%)", () -> {
+                        c.tightness = Math.min(1, Math.round((c.tightness + 0.1) * 10) / 10.0);
+                        l.markDirty();
+                        changed(l, "Line: tightness " + (int) Math.round(c.tightness * 100) + "%");
+                    }).inGroup("tight"));
+        }
+        if (c.canTurnIntoHandles()) {
+            row.add(new MarkerToolbar.Button(MarkerToolbar.pixels(TO_HANDLES_GLYPH, 0.085), false, false,
+                    "Turn into handles: keep this shape and get handles to adjust it", () -> {
+                        c.toHandles();
+                        l.markDirty();
+                        changed(l, "Line: now on handles, same shape");
+                    }));
+        }
+    }
+
     private static final String[] CAP_GLYPH = {
             "XXXXXXX", ".......", "X.....X", "X.....X", "X.....X", "X.....X", "X.....X"};
     /** A shape is at least this tall. */
@@ -345,7 +413,10 @@ public final class LineMarkers {
         if (angling != null && !lines.contains(angling)) angling = null;
         // The move / cog / rotate cluster follows where you stand (held by a drag or open toolbar).
         Vec3 eye = Raycast.eye(mc);
-        for (LineShape l : lines) l.aimControls(eye, dragLine == l || MarkerToolbar.isOpen(l));
+        for (LineShape l : lines) {
+            l.avoid = dragPoints(l);
+            l.aimControls(eye, dragLine == l || MarkerToolbar.isOpen(l));
+        }
         if (!create && !debugHold) {
             computePaintAim(mc);
             return;
@@ -1020,10 +1091,162 @@ public final class LineMarkers {
     }
 
     /** The line's toolbar: profile · shell | solid, then the gradients · preview · angle · flip, then rendering · delete · help. */
+    // ---- the settings window (MarkerWindow) ------------------------------------------------------
+
+    /** Whether {@code l} is still one of the world's markers. */
+    static boolean exists(LineShape l) {
+        return lines.contains(l);
+    }
+
+    static int defaultFace() {
+        return TUBE_FILL;
+    }
+
+    static int defaultEdge() {
+        return TUBE_EDGE;
+    }
+
+    static LineProfile[] profiles() {
+        return PROFILES.clone();
+    }
+
+    static void winCurve(LineShape l, LineCurve.Mode m) {
+        if (l.curve.mode == m) return;
+        l.curve.setMode(m);
+        l.markDirty();
+        changed(l, "Line: curve " + m.label().toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** Smooth's tightness, live while the slider moves; {@code done} saves it and says so. */
+    static void winTightness(LineShape l, double t, boolean done) {
+        l.curve.tightness = Math.max(0, Math.min(1, t));
+        l.markDirty();
+        if (done) changed(l, "Line: tightness " + Math.round(l.curve.tightness * 100) + "%");
+    }
+
+    static void winToHandles(LineShape l) {
+        l.curve.toHandles();
+        l.markDirty();
+        changed(l, "Line: now on handles, same shape");
+    }
+
+    /** Set the line's profile. True when that started drawing one in the world (the window should close). */
+    static boolean winProfile(LineShape l, LineProfile p) {
+        l.profile = p;
+        l.markDirty();
+        if (p == LineProfile.CUSTOM && (l.drawn == null || l.drawn.isEmpty())) {
+            // Nothing drawn yet: straight into drawing it.
+            sketching = l;
+            ShapeMarkers.touch(l);
+            ShapeMarkers.saveLines();
+            MarkerText.say("Draw the profile — LMB blocks on one flat face, RMB rubs out; open the cog when done");
+            return true;
+        }
+        if (p != LineProfile.CUSTOM && sketching == l) sketching = null;
+        changed(l, "Line: " + (p == LineProfile.NONE ? "bare line" : p == LineProfile.CUSTOM ? "drawn profile"
+                : p.name().toLowerCase(java.util.Locale.ROOT) + " tube"));
+        return false;
+    }
+
+    static void winEditDrawing(LineShape l) {
+        sketching = l;
+        ShapeMarkers.touch(l);
+        MarkerText.say("Editing the profile — LMB drag draws, RMB drag rubs out, where it was drawn");
+    }
+
+    static void winSolid(LineShape l, boolean solid) {
+        if (l.solid == solid) return;
+        l.solid = solid;
+        l.markDirty();
+        changed(l, nm(l) + (solid ? ": filled " : ": hollow ") + (l.shape ? "shape" : "tube"));
+    }
+
+    static void winCapped(LineShape l, boolean capped) {
+        l.capped = capped;
+        l.markDirty();
+        changed(l, nm(l) + (capped ? ": ends capped" : ": ends open"));
+    }
+
+    static void winKind(LineShape l, LineProfile p, boolean ball) {
+        if (l.profile == p && l.ball == ball) return;
+        l.profile = p;
+        l.ball = ball;
+        l.markDirty();
+        changed(l, "Shape: " + (ball ? "sphere" : p == LineProfile.SQUARE ? "box" : p == LineProfile.CIRCLE ? "cylinder"
+                : p.name().toLowerCase(java.util.Locale.ROOT)));
+    }
+
+    static void winGradient(LineShape l, LineGradient g) {
+        // Only changes how a later Gradient fill runs — the tube itself is unchanged.
+        l.gradient = g;
+        if (g != LineGradient.ACROSS && angling == l) angling = null;
+        changed(l, nm(l) + " gradient: " + g.label.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    static void winShowGradient(LineShape l, boolean on) {
+        l.gradPreview = on;
+        changed(l, nm(l) + (on ? ": shown as the gradient" : ": gradient look off"));
+    }
+
+    /** Bring out the gradient-angle grips (the T and B on the pink plane). */
+    static void winAngle(LineShape l) {
+        angling = l;
+        angleSample = angleSampleFor(l);
+        if (l.gradient != LineGradient.ACROSS) {
+            l.gradient = LineGradient.ACROSS; // the angle only means something across the line
+            ShapeMarkers.saveLines();
+        }
+        ShapeMarkers.touch(l);
+        MarkerText.say("Gradient angle — drag T (top) or B (bottom) round the ring · " + MarkerText.mod() + " 15° steps");
+    }
+
+    static void winFlip(LineShape l) {
+        l.reverse();
+        changed(l, nm(l) + " flipped — it now starts at the other end");
+    }
+
+    static void winDig(LineShape l, LineShape.Dig d) {
+        if (l.dig == d) return;
+        l.dig = d;
+        changed(l, nm(l) + switch (d) {
+            case OFF -> ": dig off — you dig as normal";
+            case INSIDE -> ": dig inside — near it, only blocks inside it break";
+            case OUTSIDE -> ": dig outside — blocks inside it can't be broken";
+        });
+    }
+
+    static boolean falling(LineShape l) {
+        return drops.containsKey(l);
+    }
+
+    /** Drop it, or stop it where it is when it is already falling. */
+    static void winGravity(LineShape l) {
+        if (drops.containsKey(l)) stopDrop(l, nm(l) + ": gravity off — left where it was");
+        else startDrop(Minecraft.getInstance(), l);
+    }
+
+    static boolean canUndoDrop(LineShape l) {
+        return beforeDrop.containsKey(l);
+    }
+
+    static void winUndoDrop(LineShape l) {
+        undoDrop(l);
+    }
+
+    /** The marker's look changed: keep its cog out and save. */
+    static void winStyleSaved(LineShape l) {
+        ShapeMarkers.touch(l);
+        ShapeMarkers.saveLines();
+    }
+
     static MarkerToolbar.Spec toolbarSpec(LineShape l) {
         if (!lines.contains(l)) return null;
         List<MarkerToolbar.Button> top = new ArrayList<>(), middle = new ArrayList<>(), bottom = new ArrayList<>();
-        List<List<MarkerToolbar.Button>> rows = List.of(top, middle, bottom);
+        List<MarkerToolbar.Button> curveRow = new ArrayList<>();
+        // A line (not a shape) has a row of its own for how it bends.
+        List<List<MarkerToolbar.Button>> rows = l.shape ? List.of(top, middle, bottom)
+                : List.of(top, curveRow, middle, bottom);
+        if (!l.shape) curveButtons(l, curveRow);
         if (MarkerToolbar.stylePage()) {
             rows = StylePage.rows(l, l.style, TUBE_FILL, TUBE_EDGE, () -> {
                 ShapeMarkers.touch(l);
@@ -1191,7 +1414,7 @@ public final class LineMarkers {
         return l.controls(Raycast.eye(Minecraft.getInstance()));
     }
 
-    private static String cap(String s) {
+    static String cap(String s) {
         return s.charAt(0) + s.substring(1).toLowerCase(java.util.Locale.ROOT);
     }
 
@@ -1683,7 +1906,11 @@ public final class LineMarkers {
     /** True when node {@code i} has an in (or out) handle at all (ends have only one each). */
     private static boolean hasHandle(LineShape l, int i, boolean in) {
         int last = l.curve.nodes.size() - 1;
-        return in ? i > 0 : i < last;
+        return switch (l.curve.mode) {
+            case HANDLES -> in ? i > 0 : i < last;
+            case ONE_HANDLE -> !in && i < last; // the piece's one control point lives on its first node
+            default -> false;                    // the line works its own bend out
+        };
     }
 
     /** A handle's drawn position: its real offset, or parked along the tangent when zero. */
@@ -1741,6 +1968,32 @@ public final class LineMarkers {
             if (into != null) best = new Aim(into, Kind.BODY, 0, 0);
         }
         aimed = best;
+    }
+
+    /**
+     * Everything of {@code l} that can be dragged apart from its cluster: its nodes, and while it
+     * is selected its bend handles and resize / twist cubes. The cluster keeps off these.
+     */
+    private static List<Vec3> dragPoints(LineShape l) {
+        List<Vec3> out = new ArrayList<>();
+        List<LineCurve.Node> ns = l.curve.nodes;
+        for (LineCurve.Node n : ns) out.add(n.p);
+        if (l != selected) return out;
+        if (l.shape) {
+            out.add(l.widthNode());
+            out.add(l.depthNode());
+            if (!l.solid) out.add(l.wallNode());
+            return out;
+        }
+        for (int i = 0; i < ns.size(); i++) {
+            if (hasHandle(l, i, true)) out.add(handlePos(l, i, true));
+            if (hasHandle(l, i, false)) out.add(handlePos(l, i, false));
+            if (l.profile != LineProfile.NONE && cubesShown(l, i)) {
+                out.add(l.sizeNode(i));
+                out.add(l.twistNode(i));
+            }
+        }
+        return out;
     }
 
     private static void computeAim(Minecraft mc) {
@@ -1898,7 +2151,7 @@ public final class LineMarkers {
             // Twice: depth-tested (weaves through terrain), then a faint on-top ghost so the
             // line and its controls stay readable — and grabbable — behind blocks.
             Vec3[] cluster = editing || options ? l.controls(eye) : null;
-            Gizmo.twoPass(col, ps, cam, e -> drawParts(e, l, sel, editing, cog, axes, cluster));
+            Gizmo.twoPass(col, ps, cam, shownAsBlocks(l), e -> drawParts(e, l, sel, editing, cog, axes, cluster));
             if (editing && l == rotating) drawGimbal(col, ps, cam, l);
             if ((editing || options) && l == angling && !l.samples().isEmpty()) drawAngleTool(col, ps, cam, l, axes);
         }
@@ -2083,9 +2336,21 @@ public final class LineMarkers {
      * tested submission of faces + edges, and a faint on-top edge cage so its course stays
      * visible through terrain. Vertices are offset by (origin − camera) directly, identity pose.
      */
+    /** True when the line's faces show as blocks: its own block look, or its gradient. */
+    private static boolean shownAsBlocks(LineShape l) {
+        return l.gradPreview || l.style.hasBlock();
+    }
+
+    /**
+     * How far the edge lines of a line shown as blocks are pulled towards the eye (a share of
+     * their distance): they lie on the very faces the blocks are drawn on, and must win.
+     */
+    private static final float EDGE_LIFT = 0.997f;
+
     private static void drawTube(SubmitNodeCollector col, PoseStack ps, Vec3 cam, LineShape l, int edge, int ghost) {
         float[] fv = l.faceVerts(), ev = l.edgeVerts();
         if (fv.length == 0 && ev.length == 0) return;
+        boolean blocks = shownAsBlocks(l);
         var o = l.renderOrigin();
         float ox = (float) (o.getX() - cam.x), oy = (float) (o.getY() - cam.y), oz = (float) (o.getZ() - cam.z);
         // Gradient preview: the tube's faces in the active palette's colours replace its tint / block look.
@@ -2127,11 +2392,21 @@ public final class LineMarkers {
             if (fill >>> 24 != 0 && !through) {
                 for (int i = 0; i < fv.length; i += 3) vc.addVertex(fv[i] + ox, fv[i + 1] + oy, fv[i + 2] + oz).setColor(fill);
             }
-            if (edge >>> 24 != 0) {
+            if (edge >>> 24 != 0 && !blocks) {
                 for (int i = 0; i < ev.length; i += 3) vc.addVertex(ev[i] + ox, ev[i + 1] + oy, ev[i + 2] + oz).setColor(edge);
             }
             if (PERF) perfEmitNanos += System.nanoTime() - t0;
         });
+        if (blocks && edge >>> 24 != 0) {
+            // Over the block faces: drawn after them, and a hair nearer the eye than the faces
+            // they lie on. Still depth-tested, so terrain in front hides them as it should.
+            col.order(Gizmo.ORDER_CONTROLS).submitCustomGeometry(ps, RenderTypes.debugFilledBox(), (pose, vc) -> {
+                for (int i = 0; i < ev.length; i += 3) {
+                    vc.addVertex((ev[i] + ox) * EDGE_LIFT, (ev[i + 1] + oy) * EDGE_LIFT, (ev[i + 2] + oz) * EDGE_LIFT)
+                            .setColor(edge);
+                }
+            });
+        }
         if (skin != null && l.style.blockAlpha() != 0) {
             int alpha = l.style.blockAlpha();
             ps.pushPose();
@@ -2151,7 +2426,7 @@ public final class LineMarkers {
             });
         }
         if (ghost >>> 24 == 0) return;
-        col.submitCustomGeometry(ps, WorldDraw.seeThrough(), (pose, vc) -> {
+        col.order(Gizmo.ORDER_CONTROLS).submitCustomGeometry(ps, WorldDraw.seeThrough(), (pose, vc) -> {
             long t0 = PERF ? System.nanoTime() : 0;
             // The see-through pipeline culls, so each quad goes in both windings (+ texel UV).
             for (int q = 0; q < ev.length; q += 12) {

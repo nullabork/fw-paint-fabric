@@ -104,28 +104,29 @@ public final class DebugTour {
         if (all != null) return all;
         Runnable none = () -> {};
         all = List.of(
-                new Stop("paint-solid", () -> paint(PaintType.SOLID), GradientScreen::atPaintTab),
-                new Stop("paint-gradient", () -> paint(PaintType.GRADIENT), GradientScreen::atPaintTab),
-                new Stop("paint-pattern", () -> paint(PaintType.PATTERN), GradientScreen::atPaintTab),
+                new Stop("paint-solid", () -> paint(PaintType.SOLID), () -> GradientScreen.atPaintStep(1)),
+                new Stop("paint-gradient", () -> paint(PaintType.GRADIENT), () -> GradientScreen.atPaintStep(1)),
+                new Stop("paint-pattern", () -> paint(PaintType.PATTERN), () -> GradientScreen.atPaintStep(1)),
+                new Stop("paint-with", () -> paint(PaintType.GRADIENT), () -> GradientScreen.atPaintStep(0)),
+                new Stop("paint-noise", () -> paint(PaintType.NOISE), () -> GradientScreen.atPaintStep(1)),
                 new Stop("place", () -> paint(PaintType.GRADIENT), GradientScreen::atPlaceTab),
-                new Stop("finder", none, () -> GradientScreen.atBarTab(2)),
-                new Stop("settings", none, () -> GradientScreen.atBarTab(3)),
-                new Stop("help", none, () -> GradientScreen.atHelpTopic("Palettes")),
-                new Stop("palette-editor", none, () -> new PaletteEditScreen(first(PaletteKind.GRADIENT))),
-                new Stop("pattern-editor", none, () -> new PatternEditScreen(first(PaletteKind.PATTERN))),
+                new Stop("paint-options", () -> paint(PaintType.GRADIENT), () -> GradientScreen.atPaintStep(3)),
+                new Stop("screen-finder", none, () -> GradientScreen.atBarTab(1)),
+                new Stop("screen-settings", none, () -> GradientScreen.atBarTab(2)),
+                new Stop("screen-help", none, () -> GradientScreen.atHelpTopic("Palettes")),
+                new Stop("palette-editor", () -> PaletteEditScreen.step = 0, () -> new PaletteEditScreen(first(PaletteKind.GRADIENT))),
+                new Stop("palette-blend", () -> PaletteEditScreen.step = 1, () -> new PaletteEditScreen(first(PaletteKind.GRADIENT))),
+                new Stop("palette-noise", () -> PaletteEditScreen.step = 2, () -> new PaletteEditScreen(first(PaletteKind.GRADIENT))),
+                new Stop("pattern-editor", () -> PatternEditScreen.step = 0, () -> new PatternEditScreen(first(PaletteKind.PATTERN))),
+                new Stop("pattern-repeat", () -> PatternEditScreen.step = 1, () -> new PatternEditScreen(first(PaletteKind.PATTERN))),
                 new Stop("hud-move", none, () -> new HudPlacementScreen(null)),
                 new Stop("block-pick", none, () -> new BlockPickScreen("minecraft:oak_log", id -> { }, () -> { })),
-                wheel("wheel", PaintType.GRADIENT),
-                wheel("wheel-paint", PaintType.GRADIENT, 0, 1),
-                wheel("wheel-palette", PaintType.GRADIENT, 1, 0),
-                wheel("wheel-palette-pattern", PaintType.PATTERN, 1, 0),
-                wheel("wheel-palette-solid", PaintType.SOLID, 1, 1),
-                wheel("wheel-solid-blocks", PaintType.SOLID, 1, 0, 2),
-                wheel("wheel-place", PaintType.GRADIENT, 2, 4),
-                wheel("wheel-place-blocks", PaintType.GRADIENT, 2, 0, 1),
-                wheel("wheel-place-markers", PaintType.GRADIENT, 2, 1, 0),
-                wheel("wheel-place-shapes", PaintType.GRADIENT, 2, 2, 1),
-                wheel("wheel-place-options", PaintType.GRADIENT, 2, 3, 0));
+                new Stop("marker-window-line", none, () -> co.fax.wang.shape.MarkerWindow.forTour("line")),
+                new Stop("marker-window-shape", none, () -> co.fax.wang.shape.MarkerWindow.forTour("shape")),
+                new Stop("marker-window-paint", none, () -> co.fax.wang.shape.MarkerWindow.forTour("paint")),
+                new Stop("quick-gradient", () -> paint(PaintType.GRADIENT), QuickSelectScreen::new),
+                new Stop("quick-solid", () -> paint(PaintType.SOLID), QuickSelectScreen::new),
+                new Stop("quick-pattern", () -> paint(PaintType.PATTERN), QuickSelectScreen::new));
         return all;
     }
 

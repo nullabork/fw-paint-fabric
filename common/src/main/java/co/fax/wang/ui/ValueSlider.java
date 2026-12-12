@@ -40,18 +40,23 @@ public final class ValueSlider {
 
     public int height() { return HEIGHT; }
 
+    /** Follow a value changed from outside (ignored mid-drag). */
+    public void setValue(double v) {
+        if (!dragging) value = clamp(v);
+    }
+
     public void render(GuiGraphicsExtractor g, Font font, int mouseX, int mouseY) {
         boolean hover = dragging || Ui.inside(mouseX, mouseY, x, y, w, HEIGHT);
         if (hover) g.fill(x - 2, y, x + w + 2, y + HEIGHT, Ui.HOVER);
         String v = valueText.apply(value);
         int vw = font.width(v);
-        g.text(font, font.plainSubstrByWidth(label, w - vw - 6), x, y + 2, Ui.TEXT);
-        g.text(font, v, x + w - vw, y + 2, Ui.TEXT);
+        Ui.text(g, font, font.plainSubstrByWidth(label, w - vw - 6), x, y + 2, Ui.TEXT);
+        Ui.text(g, font, v, x + w - vw, y + 2, Ui.TEXT);
         int ty = y + 14;
         int knob = x + (int) Math.round(value * (w - 4));
-        g.fill(x, ty, x + w, ty + 2, Ui.LINE);
-        g.fill(x, ty, knob + 2, ty + 2, 0xFF3D6FD9);
-        g.fill(knob, ty - 3, knob + 4, ty + 5, 0xFFFFFFFF);
+        g.fill(x, ty, x + w, ty + 2, Ui.BORDER);
+        g.fill(x, ty, knob + 2, ty + 2, Ui.SELECTED);
+        Ui.roundRect(g, knob, ty - 4, 4, 10, 2, Ui.TEXT);
     }
 
     public boolean click(double mx, double my) {

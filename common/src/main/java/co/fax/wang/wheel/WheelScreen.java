@@ -358,9 +358,8 @@ public class WheelScreen extends Screen {
         Set<String> seen = new HashSet<>();
         for (int slot = range[0]; slot < range[1]; slot++) {
             ItemStack st = items.get(slot);
-            if (!(st.getItem() instanceof BlockItem bi)) continue;
-            Block b = bi.getBlock();
-            if (b.defaultBlockState().isAir()) continue;
+            Block b = Gradient.solidBlockOf(st.getItem());
+            if (b == null) continue;
             Identifier regId = BuiltInRegistries.ITEM.getKey(st.getItem());
             if (regId == null) continue;
             String id = regId.toString();
@@ -375,7 +374,7 @@ public class WheelScreen extends Screen {
         if (!sel.isEmpty() && !seen.contains(sel)) {
             Block b = Gradient.blockOfItemId(sel);
             if (b != null) {
-                blocks.add(new Entry(sel, new ItemStack(b.asItem()),
+                blocks.add(new Entry(sel, new ItemStack(Gradient.itemOfBlock(b)),
                         BlockTextures.gradientValue(b, null, GradientMode.COLOR, 0.5), true));
             }
         }
@@ -825,7 +824,8 @@ public class WheelScreen extends Screen {
     // ---- rendering ------------------------------------------------------------------------
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mouseX = g.mouseX(), mouseY = g.mouseY();
         // The extractor's dimensions are authoritative for the frame actually being drawn;
         // resync so the wheel stays centred across window resizes / GUI-scale changes
         // (this.width/height only update through init paths this widgetless screen skips).

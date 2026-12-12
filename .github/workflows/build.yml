@@ -98,10 +98,10 @@ jobs:
             cat > RELEASE_BODY.md <<'EOF'
           **FW Paint** — a client-side mod for painting blocks: solid extrude/fill, gradients, and noise.
 
-          Targets: Minecraft **26.3** · Java **25** · Fabric (Loader 0.19.5+ with Fabric API) or NeoForge.
+          Targets: Minecraft **26.4** · Java **25** · Fabric (Loader 0.20.1+ with Fabric API) or NeoForge.
 
           Install: drop the jar matching your loader (`fw-paint-fabric` or `fw-paint-neoforge`) into a
-          26.3 instance's `mods/` folder (Fabric also needs Fabric API for 26.3).
+          26.4 instance's `mods/` folder (Fabric also needs Fabric API for 26.4).
           EOF
           fi
 
@@ -110,7 +110,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.reltag.outputs.tag }}
-          name: FW Paint ${{ steps.reltag.outputs.tag }} (Minecraft 26.3)
+          name: FW Paint ${{ steps.reltag.outputs.tag }} (Minecraft 26.4)
           files: |
             fabric/build/libs/fw-paint-fabric-*.jar
             neoforge/build/libs/fw-paint-neoforge-*.jar

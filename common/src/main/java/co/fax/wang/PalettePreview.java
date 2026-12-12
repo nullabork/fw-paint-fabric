@@ -97,6 +97,12 @@ public final class PalettePreview {
     /** A top-down slice through the noise field, offset by (offX, offZ) blocks (drag to pan). */
     static void drawNoise(GuiGraphicsExtractor g, Palette p, int x, int y, int w, int h,
                           double offX, double offZ) {
+        drawNoise(g, p, x, y, w, h, offX, offZ, new double[] {p.noiseScaleX, p.noiseScaleY, p.noiseScaleZ});
+    }
+
+    /** The same slice at the given noise scales (x, y, z) instead of the palette's own. */
+    static void drawNoise(GuiGraphicsExtractor g, Palette p, int x, int y, int w, int h,
+                          double offX, double offZ, double[] scales) {
         int[] colors = colorsFor(p);
         if (colors.length == 0) return;
         double[] bounds = PaletteMath.segmentBounds(colors.length, p.curve, p.stops);
@@ -110,7 +116,7 @@ public final class PalettePreview {
                 int color = 0;
                 if (c < cols) {
                     double v = Noise.sample(p.noiseType, ox + c, 0, oz + r, seed,
-                            p.noiseScaleX, p.noiseScaleY, p.noiseScaleZ);
+                            scales[0], scales[1], scales[2]);
                     color = colors[segmentAt(p, v, bounds)];
                 }
                 int cx = Math.min(x + w, x + c * CELL);

@@ -79,6 +79,14 @@ public class GradientConfig {
     public boolean placeInAir = true;
 
     /**
+     * Smart fluid placement: painting water from buckets over an area (Face modes, 3D Fill) pours
+     * only every other cell each way first, so the gaps turn into sources by themselves and
+     * buckets are saved. Painting again where that grid of sources already stands fills the gaps
+     * that did not turn. Off = every cell gets a bucket.
+     */
+    public boolean smartFluidPlacement = true;
+
+    /**
      * Only place inside markers: a click that would start painting outside every marker while
      * right against one (the outer skin of a box, ring or tube, or beside a start→end run) places
      * nothing. Clicks away from markers paint as normal. Off by default.
@@ -121,6 +129,9 @@ public class GradientConfig {
 
     /** The wheel's Recent bar: the last picks, newest first (at most 20). */
     public List<WheelPress> wheelHistory = new ArrayList<>();
+
+    /** Quick select's Recent bar: whole set-ups, newest first (at most 20). */
+    public List<QuickSnapshot> quickRecent = new ArrayList<>();
 
     // ---- palettes -------------------------------------------------------------------------------
 

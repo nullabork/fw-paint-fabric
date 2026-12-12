@@ -60,8 +60,9 @@ public class GradientScreen extends Screen {
 
     private static final int BAR_H = 22;
     private static final int BAR_BG = 0x80000000;
-    private static final int TOP = 30;          // first content row under the title bar
-    private static final int LIB_Y = 52;        // Paint tab: library top, under "Paint with"
+    private static final int FRAME_Y = 0;       // the panel runs the full height: the tabs sit at the very top
+    private static final int TOP = 32;          // first content row under the title bar
+    private static final int LIB_Y = 54;        // Paint tab: library top, under the step's heading
     private static final int GAP = 14;          // between the two columns
     private static final int ROW_LINE = 0xFF3E3E3E;
 
@@ -72,7 +73,13 @@ public class GradientScreen extends Screen {
 
     private static final int LIST_ROW_H = 18;   // Solid block list + paint-tool list
 
-    private enum Tab { PAINT, PLACE, FINDER, SETTINGS, HELP }
+    private enum Tab { PAINT, FINDER, SETTINGS, HELP }
+
+    /**
+     * The Paint tab's four lines, read top to bottom as a sentence: paint with (the type), using
+     * (its block, palette or pattern), placed as (the mode), options. Each has its own accent.
+     */
+    private enum Step { WITH, USING, PLACED, OPTIONS }
 
     /** Title-bar order, left to right (right-aligned as a group). */
     private static final Tab[] BAR_ORDER = Tab.values();
@@ -84,7 +91,11 @@ public class GradientScreen extends Screen {
     private record SourceBlock(String id, ItemStack stack, Block block) {}
     private record ToolRow(String id, String name, ItemStack stack) {}
 
+    /** The mod's own font; hides the game's on purpose so every {@code this.font} here uses it. */
+    private final Font font = Ui.font();
+
     private static Tab tab = Tab.PAINT;
+    private static Step step = Step.USING;
 
     /** Every part on the current tab drawn by the kit (switches, buttons, settings columns). */
     private final List<FlowColumn> flows = new ArrayList<>();
@@ -107,6 +118,7 @@ public class GradientScreen extends Screen {
     private PaletteListPanel paletteList;
     private static String paletteSelectedId = "";
     private String confirmDeleteId; // non-null → the delete confirmation modal is up
+    private boolean confirmClear;   // the "Clear all markers?" confirmation is up
     private static double noisePanX, noisePanZ;
 
     // Solid view: left-click uses the block, right-click toggles its exclusion.
@@ -177,10 +189,16 @@ public class GradientScreen extends Screen {
         return s;
     }
 
-    /** Open on the Place tab (the wheel's Place ring "More…"). */
+    /** Open on the Paint tab's "Placed as" line (where the placement modes live). */
     public static GradientScreen atPlaceTab() {
+        return atPaintStep(Step.PLACED.ordinal());
+    }
+
+    /** Open on the Paint tab with line {@code index} (0 paint with … 3 options) showing. */
+    public static GradientScreen atPaintStep(int index) {
         GradientScreen s = new GradientScreen(false);
-        tab = Tab.PLACE;
+        tab = Tab.PAINT;
+        step = Step.values()[Math.max(0, Math.min(Step.values().length - 1, index))];
         return s;
     }
 
@@ -213,7 +231,7 @@ public class GradientScreen extends Screen {
 
     private static String tabName(Tab t) {
         return switch (t) {
-            case PAINT -> "Paint"; case PLACE -> "Place"; case FINDER -> "Finder";
+            case PAINT -> "Paint"; case FINDER -> "Finder";
             case SETTINGS -> "Settings"; case HELP -> "Help";
         };
     }
@@ -221,6 +239,20 @@ public class GradientScreen extends Screen {
     // ---- layout helpers -------------------------------------------------------------------------
 
     private int bottom() { return this.height - 32; }
+
+    /** The panel: {x, y, w, h}. */
+    private int[] frame() {
+        int w = this.width; // the panel fills the screen
+        return new int[] {(this.width - w) / 2, FRAME_Y, w, this.height - 2 * FRAME_Y};
+    }
+
+    /** Where the footer buttons sit. */
+    private int footY() { return this.height - 23; }
+
+    private void addDone(int rightX, FlatButton.Style style) {
+        int w = this.font.width("Done") + 18;
+        buttons.add(new FlatButton("Done", style, this::onClose).setBounds(rightX - w, footY(), w));
+    }
 
     /** Two columns {x, leftW, rightX, rightW} inside at most {@code maxW}, left share clamped. */
     private int[] columns(int maxW, double leftShare, int leftMin, int leftMax) {
@@ -231,11 +263,24 @@ public class GradientScreen extends Screen {
         return new int[] {x, lw, x + lw + GAP, w - lw - GAP};
     }
 
-    private int[] paintCols() { return columns(560, 0.48, 140, 260); }
-    private int[] placeCols() {
-        int w = Math.max(200, Math.min(620, this.width - 20));
-        int right = Math.max(150, Math.min(220, (int) (w * 0.36)));
-        return columns(620, (w - right - GAP) / (double) w, 120, 1000);
+    private static final int RAIL_GAP = 12;
+
+    /** The Paint tab's frame: {railX, railW, contentX, contentW}. */
+    private int[] paintFrame() {
+        int[] fr = frame();
+        int total = fr[2] - 24;
+        int x = fr[0] + 12;
+        int rail = Math.max(84, Math.min(132, total / 5));
+        return new int[] {x, rail, x + rail + RAIL_GAP, total - rail - RAIL_GAP};
+    }
+
+    /** Two columns {x, leftW, rightX, rightW} inside the Paint tab's content area. */
+    private int[] paintCols() {
+        int[] f = paintFrame();
+        int w = f[3];
+        int lw = Math.max(100, Math.min(260, (int) (w * 0.46)));
+        lw = Math.min(lw, w - GAP - 100);
+        return new int[] {f[2], lw, f[2] + lw + GAP, w - lw - GAP};
     }
     private int[] settingsCols() { return columns(560, 0.42, 140, 220); }
 
@@ -264,13 +309,11 @@ public class GradientScreen extends Screen {
         finderBriSlider = null;
         switch (tab) {
             case PAINT -> initPaintTab();
-            case PLACE -> initPlaceTab();
             case FINDER -> initFinderTab();
             case SETTINGS -> initSettingsTab();
             case HELP -> initHelpTab();
         }
-        addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
-                .bounds(this.width / 2 - 50, this.height - 26, 100, 20).build());
+        if (tab != Tab.PAINT) addDone(frame()[0] + frame()[2] - 12, FlatButton.Style.PRIMARY);
     }
 
     private void setTab(Tab t) { tab = t; rebuildWidgets(); }
@@ -322,11 +365,11 @@ public class GradientScreen extends Screen {
             public void render(GuiGraphicsExtractor g, Font f, int x, int y, int w, int mx, int my) {
                 int color = applies.getAsBoolean() ? Ui.TEXT : Ui.DIM;
                 if (stacked) {
-                    g.text(f, f.plainSubstrByWidth(label, w), x, y + 1, color);
+                    Ui.text(g, f, f.plainSubstrByWidth(label, w), x, y + 1, color);
                     s.setBounds(x, y + f.lineHeight + 2, w);
                 } else {
                     int lw = (int) (w * 0.45);
-                    g.text(f, f.plainSubstrByWidth(label, lw - 4), x, y + (Ui.ROW_H - f.lineHeight) / 2 + 1, color);
+                    Ui.text(g, f, f.plainSubstrByWidth(label, lw - 4), x, y + (Ui.ROW_H - f.lineHeight) / 2 + 1, color);
                     s.setBounds(x + lw, y, w - lw);
                 }
                 s.render(g, f, mx, my);
@@ -386,7 +429,7 @@ public class GradientScreen extends Screen {
                 String t = text.get();
                 if (t == null || t.isEmpty()) return;
                 for (String line : wrapText(t, colW)) {
-                    g.text(f, line, x, y, color);
+                    Ui.text(g, f, line, x, y, color);
                     y += f.lineHeight + 1;
                 }
             }
@@ -410,39 +453,264 @@ public class GradientScreen extends Screen {
 
     private void initPaintTab() {
         GradientConfig cfg = ConfigManager.get();
-        int[] c = paintCols();
-        int total = c[3] + c[2] - c[0];
-        int labelW = this.font.width("PAINT WITH") + 8;
-        List<String> names = new ArrayList<>();
-        int sel = 0;
-        for (int i = 0; i < PAINT_ORDER.length; i++) {
-            names.add(PAINT_ORDER[i].label());
-            if (PAINT_ORDER[i] == cfg.activePaintType) sel = i;
+        int[] f = paintFrame();
+        switch (step) {
+            case WITH -> initWithStep(f);
+            case USING -> {
+                if (cfg.activePaintType == PaintType.SOLID) initSolidView(paintCols());
+                else initLibraryView(paintCols(), Gradient.kindFor(cfg.activePaintType));
+            }
+            case PLACED -> initPlacedStep(f);
+            case OPTIONS -> initOptionsStep(f);
         }
-        Segmented paintWith = new Segmented(names, sel, i -> {
-            ConfigManager.get().activePaintType = PAINT_ORDER[i];
-            ConfigManager.save();
-            rebuildWidgets(); // the library below follows the paint type
-        });
-        paintWith.setBounds(c[0] + labelW, TOP - 2, Math.min(260, total - labelW));
-        switches.add(paintWith);
+        // Back / Next walk the four lines in order; Done leaves at any point.
+        int by = footY();
+        Step[] all = Step.values();
+        int right = f[2] + f[3];
+        if (step != Step.WITH) {
+            int bw = this.font.width("‹ Back") + 16;
+            buttons.add(new FlatButton("‹ Back", FlatButton.Style.PLAIN, () -> setStep(all[step.ordinal() - 1]))
+                    .setBounds(f[2], by, bw));
+        }
+        if (step != Step.OPTIONS) {
+            Step next = all[step.ordinal() + 1];
+            FlatButton nb = new FlatButton(() -> "Next: " + railLabel(next).toLowerCase(Locale.ROOT),
+                    FlatButton.Style.PRIMARY, () -> setStep(next));
+            int bw = this.font.width("Next: placed as") + 18;
+            buttons.add(nb.setBounds(right - bw, by, bw));
+            addDone(right - bw - 6, FlatButton.Style.PLAIN);
+        } else {
+            addDone(right, FlatButton.Style.PRIMARY);
+        }
+    }
 
-        if (cfg.activePaintType == PaintType.SOLID) initSolidView(c);
-        else initLibraryView(c, Gradient.kindFor(cfg.activePaintType));
+    private void setStep(Step s) {
+        step = s;
+        rebuildWidgets();
+    }
+
+    // ---- Paint tab: the rail ----------------------------------------------------------------------
+
+    private static final int RAIL_ROW_H = 26;
+
+    private static int accent(Step s) {
+        return switch (s) {
+            case WITH -> Ui.ACCENT_PAINT;
+            case USING -> Ui.ACCENT_USING;
+            case PLACED -> Ui.ACCENT_PLACED;
+            case OPTIONS -> Ui.ACCENT_OPTIONS;
+        };
+    }
+
+    /** The small label on a rail line; the second line's follows the paint type. */
+    private static String railLabel(Step s) {
+        return switch (s) {
+            case WITH -> "Paint with";
+            case USING -> switch (ConfigManager.get().activePaintType) {
+                case SOLID -> "Block";
+                case PATTERN -> "Pattern";
+                default -> "Palette";
+            };
+            case PLACED -> "Placed as";
+            case OPTIONS -> "Options";
+        };
+    }
+
+    /** What a rail line is set to right now. */
+    private static String railValue(Step s) {
+        GradientConfig cfg = ConfigManager.get();
+        switch (s) {
+            case WITH:
+                return cfg.activePaintType.label();
+            case USING: {
+                if (cfg.activePaintType == PaintType.SOLID) {
+                    if (cfg.solidMatch != SolidMatch.SELECTED) return matchName(cfg.solidMatch);
+                    ItemStack st = stackOfId(cfg.solidBlock);
+                    return st.isEmpty() ? "No block picked" : st.getHoverName().getString();
+                }
+                Palette p = PaletteStore.activeOf(Gradient.kindFor(cfg.activePaintType));
+                return p == null ? "None yet" : p.name;
+            }
+            case PLACED:
+                return cfg.placementMode.shortName();
+            default: {
+                int applies = 0, on = 0;
+                for (PlaceOptions.Opt o : PlaceOptions.toggles()) {
+                    if (!o.appliesNow()) continue;
+                    applies++;
+                    if (o.get().getAsBoolean()) on++;
+                }
+                return applies == 0 ? "Nothing to set" : on + " on";
+            }
+        }
+    }
+
+    private int railRowY(int i) {
+        return TOP + 14 + i * (RAIL_ROW_H + 2);
+    }
+
+    private Step railStepAt(double mx, double my) {
+        int[] f = paintFrame();
+        Step[] all = Step.values();
+        for (int i = 0; i < all.length; i++) {
+            if (Ui.inside(mx, my, f[0], railRowY(i), f[1], RAIL_ROW_H)) return all[i];
+        }
+        return null;
+    }
+
+    private void renderRail(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        int[] f = paintFrame();
+        int x = f[0], w = f[1];
+        Ui.text(g, this.font, "YOUR PAINT", x, TOP + 2, Ui.DIM);
+        Step[] all = Step.values();
+        for (int i = 0; i < all.length; i++) {
+            int y = railRowY(i);
+            boolean on = step == all[i];
+            if (on) Ui.selected(g, x, y, w, RAIL_ROW_H, accent(all[i]));
+            else if (Ui.inside(mouseX, mouseY, x, y, w, RAIL_ROW_H)) g.fill(x, y, x + w, y + RAIL_ROW_H, Ui.HOVER);
+            Ui.text(g, this.font, railLabel(all[i]), x + 7, y + 3, accent(all[i]));
+            Ui.text(g, this.font, "§l" + this.font.plainSubstrByWidth(railValue(all[i]), w - 12), x + 7,
+                    y + 5 + this.font.lineHeight, Ui.TEXT);
+            if (i < all.length - 1) g.fill(x, y + RAIL_ROW_H + 1, x + w, y + RAIL_ROW_H + 2, Ui.LINE);
+        }
+        List<String> hint = wrapText("Click a line to change it.", w);
+        int hy = bottom() - hint.size() * (this.font.lineHeight + 1);
+        if (hy > railRowY(all.length) + 4) {
+            for (String line : hint) {
+                Ui.text(g, this.font, line, x, hy, Ui.HINT);
+                hy += this.font.lineHeight + 1;
+            }
+        }
+        int[] fr = frame();
+        int dx = x + w + RAIL_GAP / 2;
+        g.fill(dx, fr[1] + BAR_H + 1, dx + 1, fr[1] + fr[3], Ui.LINE);
+    }
+
+    /** The step's question, as a heading over the content area. */
+    private FlowColumn.Row headingRow(String text) {
+        return new FlowColumn.Row() {
+            public int height(Font f) { return Ui.TITLE_H + 6; }
+            public void render(GuiGraphicsExtractor g, Font f, int x, int y, int w, int mx, int my) {
+                Ui.title(g, f, text, x, y, Ui.TEXT);
+            }
+        };
+    }
+
+    // ---- Paint tab: paint with --------------------------------------------------------------------
+
+    private static final int CARD_H = 58;
+
+    private static String paintDescription(PaintType t) {
+        return switch (t) {
+            case SOLID -> "One block type everywhere.";
+            case GRADIENT -> "Blends the palette's blocks from start to end.";
+            case NOISE -> "The palette's blocks in natural patches, like marble.";
+            case PATTERN -> "Repeats a hand-drawn grid of blocks.";
+        };
+    }
+
+    private void initWithStep(int[] f) {
+        FlowColumn col = flow(f[2], TOP, f[3], bottom() - TOP);
+        col.add(headingRow("What do you want to paint with?"));
+        col.add(paintCardsRow());
+        col.add(gapRow(3));
+        col.add(textRow(() -> "Gradient and Noise share the same palettes. Solid uses a block you carry. "
+                + "Pattern uses a grid you draw.", Ui.HINT, f[3]));
+        col.add(gapRow(2));
+        col.add(textRow(() -> "In the world: " + Gradient.boundKey("palette") + " steps to the next palette, "
+                + "pattern or block · hold " + Gradient.boundKey("wheel") + " for quick select.", Ui.HINT, f[3]));
+    }
+
+    /** The four paint types as cards: a preview of what you would get, the name, a sentence. */
+    private FlowColumn.Row paintCardsRow() {
+        return new FlowColumn.Row() {
+            final int[][] boxes = new int[PAINT_ORDER.length][];
+            public int height(Font f) { return 2 * CARD_H + 4; }
+            public void render(GuiGraphicsExtractor g, Font f, int x, int y, int w, int mx, int my) {
+                int cw = (w - 4) / 2;
+                PaintType current = ConfigManager.get().activePaintType;
+                for (int i = 0; i < PAINT_ORDER.length; i++) {
+                    PaintType t = PAINT_ORDER[i];
+                    int cx = x + (i % 2) * (cw + 4), cy = y + (i / 2) * (CARD_H + 4);
+                    boxes[i] = new int[] {cx, cy, cw, CARD_H};
+                    boolean on = t == current;
+                    if (on) Ui.selected(g, cx, cy, cw, CARD_H, Ui.ACCENT_PAINT);
+                    else Ui.card(g, cx, cy, cw, CARD_H, Ui.inside(mx, my, cx, cy, cw, CARD_H));
+                    int pw = Math.max(40, Math.min(84, (int) (cw * 0.36))), ph = CARD_H - 12;
+                    int px = cx + 8, py = cy + 6;
+                    g.fill(px, py, px + pw, py + ph, Ui.WELL);
+                    drawPaintPreview(g, t, px, py, pw, ph);
+                    int tx = px + pw + 8, tw = cx + cw - 6 - tx;
+                    Ui.text(g, f, "§l" + t.label(), tx, cy + 8, Ui.TEXT);
+                    int ly = cy + 10 + f.lineHeight;
+                    List<String> lines = wrapText(paintDescription(t), tw);
+                    for (int k = 0; k < Math.min(3, lines.size()); k++) {
+                        Ui.text(g, f, lines.get(k), tx, ly, Ui.HINT);
+                        ly += f.lineHeight;
+                    }
+                }
+            }
+            public boolean click(double mx, double my, int button) {
+                if (button != InputConstants.MOUSE_BUTTON_LEFT) return false;
+                for (int i = 0; i < PAINT_ORDER.length; i++) {
+                    int[] b = boxes[i];
+                    if (b != null && Ui.inside(mx, my, b[0], b[1], b[2], b[3])) {
+                        ConfigManager.get().activePaintType = PAINT_ORDER[i];
+                        ConfigManager.save();
+                        return true;
+                    }
+                }
+                return false;
+            }
+        };
+    }
+
+    /** What a paint type would place with the current block / palette / pattern, in a small box. */
+    private void drawPaintPreview(GuiGraphicsExtractor g, PaintType t, int x, int y, int w, int h) {
+        switch (t) {
+            case SOLID -> {
+                ItemStack st = stackOfId(ConfigManager.get().solidBlock);
+                if (st.isEmpty()) return;
+                g.pose().pushMatrix();
+                g.pose().translate(x + (w - 32) / 2f, y + (h - 32) / 2f);
+                g.pose().scale(2f, 2f);
+                g.item(st, 0, 0);
+                g.pose().popMatrix();
+            }
+            case GRADIENT -> {
+                Palette pal = PaletteStore.activeOf(PaletteKind.GRADIENT);
+                if (pal != null && !pal.segments.isEmpty()) PalettePreview.drawStrip(g, pal, x, y, w, h);
+            }
+            case NOISE -> {
+                Palette pal = PaletteStore.activeOf(PaletteKind.GRADIENT);
+                if (pal != null && !pal.segments.isEmpty()) {
+                    PalettePreview.drawNoise(g, pal, x, y, w, h, 0, 0, Gradient.noiseScales(pal));
+                }
+            }
+            case PATTERN -> {
+                Palette pal = PaletteStore.activeOf(PaletteKind.PATTERN);
+                int size = Math.min(w, h);
+                if (pal != null) PatternThumb.draw(g, pal, x + (w - size) / 2, y + (h - size) / 2, size);
+            }
+        }
     }
 
     private void renderPaintTab(GuiGraphicsExtractor g, int mouseX, int mouseY) {
-        int[] c = paintCols();
-        g.text(this.font, "PAINT WITH", c[0], TOP + 3, Ui.HINT);
-        Segmented s = switches.isEmpty() ? null : switches.get(0);
-        if (s != null) {
-            int nx = s.x() + s.width() + 10;
-            String note = "Same as wheel › Paint";
-            if (nx + this.font.width(note) <= c[2] + c[3]) g.text(this.font, note, nx, TOP + 3, Ui.HINT);
+        renderRail(g, mouseX, mouseY);
+        if (step == Step.USING) {
+            int[] c = paintCols();
+            PaintType type = ConfigManager.get().activePaintType;
+            String q = type == PaintType.SOLID ? "Which block paints?"
+                    : type == PaintType.PATTERN ? "Which pattern?" : "Which palette?";
+            Ui.title(g, this.font, q, c[0], TOP, Ui.TEXT);
+            if (type == PaintType.SOLID) renderSolidView(g, mouseX, mouseY, c);
+            else renderLibraryView(g, mouseX, mouseY, c);
         }
-        if (ConfigManager.get().activePaintType == PaintType.SOLID) renderSolidView(g, mouseX, mouseY, c);
-        else renderLibraryView(g, mouseX, mouseY, c);
-        if (confirmDeleteId != null) renderDeleteConfirm(g, mouseX, mouseY);
+        if (modal()) renderDeleteConfirm(g, mouseX, mouseY);
+    }
+
+    private boolean modal() {
+        return confirmDeleteId != null || confirmClear;
     }
 
     // ---- Paint tab: palette / pattern library ---------------------------------------------------
@@ -482,8 +750,8 @@ public class GradientScreen extends Screen {
                 if (p == null) return;
                 boolean inUse = p.id.equals(activeIdOf(p.kind));
                 String tag = inUse ? "● in use" : "";
-                g.text(f, f.plainSubstrByWidth(p.name, w - f.width(tag) - 6), x, y + 2, Ui.TEXT);
-                if (inUse) g.text(f, tag, x + w - f.width(tag), y + 2, Ui.IN_USE);
+                Ui.text(g, f, f.plainSubstrByWidth(p.name, w - f.width(tag) - 6), x, y + 2, Ui.TEXT);
+                if (inUse) Ui.text(g, f, tag, x + w - f.width(tag), y + 2, Ui.IN_USE);
             }
         });
         FlatButton use = new FlatButton("Use", FlatButton.Style.PRIMARY, this::useSelected);
@@ -516,7 +784,10 @@ public class GradientScreen extends Screen {
         } else {
             // Both previews; the one for the current paint type first.
             boolean noiseFirst = ConfigManager.get().activePaintType == PaintType.NOISE;
-            if (noiseFirst) detail.add(noisePreviewRow());
+            if (noiseFirst) {
+                detail.add(noisePreviewRow());
+                detail.add(noiseScaleRow());
+            }
             detail.add(gradientPreviewRow());
             if (!noiseFirst) detail.add(noisePreviewRow());
             detail.add(summaryRow("Blocks", () -> {
@@ -559,10 +830,10 @@ public class GradientScreen extends Screen {
             public void render(GuiGraphicsExtractor g, Font f, int x, int y, int w, int mx, int my) {
                 Palette p = selectedPalette();
                 if (p == null) return;
-                g.text(f, "Gradient preview", x, y, Ui.HINT);
+                Ui.text(g, f, "Gradient preview", x, y, Ui.HINT);
                 int py = y + f.lineHeight + 1;
                 g.fill(x, py, x + w, py + 12, 0x60000000);
-                if (p.segments.isEmpty()) g.text(f, "No blocks yet", x + 3, py + 2, Ui.DIM);
+                if (p.segments.isEmpty()) Ui.text(g, f, "No blocks yet", x + 3, py + 2, Ui.DIM);
                 else PalettePreview.drawStrip(g, p, x, py, w, 12);
             }
         };
@@ -578,11 +849,11 @@ public class GradientScreen extends Screen {
             public void render(GuiGraphicsExtractor g, Font f, int x, int y, int w, int mx, int my) {
                 Palette p = selectedPalette();
                 if (p == null) return;
-                g.text(f, "Noise preview · drag to pan", x, y, Ui.HINT);
+                Ui.text(g, f, "Noise preview · drag to pan", x, y, Ui.HINT);
                 bx = x; by = y + f.lineHeight + 1; bw = w; bh = 36;
                 g.fill(bx, by, bx + bw, by + bh, 0x60000000);
-                if (p.segments.isEmpty()) g.text(f, "No blocks yet", bx + 3, by + 2, Ui.DIM);
-                else PalettePreview.drawNoise(g, p, bx, by, bw, bh, noisePanX, noisePanZ);
+                if (p.segments.isEmpty()) Ui.text(g, f, "No blocks yet", bx + 3, by + 2, Ui.DIM);
+                else PalettePreview.drawNoise(g, p, bx, by, bw, bh, noisePanX, noisePanZ, Gradient.noiseScales(p));
             }
             public boolean click(double mx, double my, int button) {
                 if (button != InputConstants.MOUSE_BUTTON_LEFT || !Ui.inside(mx, my, bx, by, bw, bh)) return false;
@@ -607,6 +878,75 @@ public class GradientScreen extends Screen {
         };
     }
 
+    private static int scaleOf(double v) {
+        return 1 + (int) Math.round(Math.max(0, Math.min(1, v)) * 14);
+    }
+
+    /**
+     * Noise paint's "Scale, just for now": overrides the palette's own Scale while it is the one
+     * in use, with the preview above following it. Picking another palette puts it back.
+     */
+    private FlowColumn.Row noiseScaleRow() {
+        ValueSlider slider = new ValueSlider("Scale, just for now", 0,
+                v -> {
+                    Palette p = selectedPalette();
+                    if (p == null) return "";
+                    return scaleOf(v) + (Gradient.noiseScaleOverride > 0 ? " (palette: " + Math.round(p.noiseScaleX) + ")" : "");
+                },
+                v -> {
+                    Palette p = selectedPalette();
+                    if (p == null) return;
+                    int sc = scaleOf(v);
+                    if (sc == Math.round(p.noiseScaleX)) {
+                        Gradient.noiseScaleOverride = 0;
+                    } else {
+                        Gradient.noiseScaleOverride = sc;
+                        Gradient.noiseScaleOverrideFor = p.id;
+                    }
+                }, () -> {});
+        FlatButton reset = new FlatButton(() -> {
+            Palette p = selectedPalette();
+            return "Reset to " + (p == null ? "" : Math.round(p.noiseScaleX));
+        }, FlatButton.Style.PLAIN, () -> Gradient.noiseScaleOverride = 0);
+        return new FlowColumn.Row() {
+            boolean inUse() {
+                Palette p = selectedPalette();
+                return p != null && p.id.equals(activeIdOf(p.kind));
+            }
+            boolean overridden() {
+                Palette p = selectedPalette();
+                return inUse() && Gradient.noiseScaleOverride > 0 && p.id.equals(Gradient.noiseScaleOverrideFor);
+            }
+            public int height(Font f) {
+                if (selectedPalette() == null) return 0;
+                if (!inUse()) return f.lineHeight + 2;
+                return slider.height() + (overridden() ? Ui.ROW_H + 2 : 0);
+            }
+            public void render(GuiGraphicsExtractor g, Font f, int x, int y, int w, int mx, int my) {
+                Palette p = selectedPalette();
+                if (p == null) return;
+                if (!inUse()) {
+                    Ui.text(g, f, f.plainSubstrByWidth("Use this palette to try another Scale.", w), x, y + 1, Ui.HINT);
+                    return;
+                }
+                double sc = Gradient.noiseScales(p)[0];
+                slider.setValue((Math.max(1, Math.min(15, sc)) - 1) / 14.0);
+                slider.setBounds(x, y, w).render(g, f, mx, my);
+                if (overridden()) {
+                    int bw = Math.min(w, reset.preferredWidth(f));
+                    reset.setBounds(x, y + slider.height() + 1, bw).render(g, f, mx, my);
+                }
+            }
+            public boolean click(double mx, double my, int button) {
+                if (button != InputConstants.MOUSE_BUTTON_LEFT || !inUse()) return false;
+                if (overridden() && reset.click(mx, my)) return true;
+                return slider.click(mx, my);
+            }
+            public boolean drag(double mx, double my) { return inUse() && slider.drag(mx); }
+            public boolean release() { return slider.release(); }
+        };
+    }
+
     /** A small labelled block of grey summary lines (empty list → no row). */
     private FlowColumn.Row summaryRow(String title, Supplier<List<String>> lines, int colW) {
         return new FlowColumn.Row() {
@@ -617,10 +957,10 @@ public class GradientScreen extends Screen {
             public void render(GuiGraphicsExtractor g, Font f, int x, int y, int w, int mx, int my) {
                 List<String> l = lines.get();
                 if (l.isEmpty()) return;
-                g.text(f, title, x, y + 2, Ui.TEXT);
+                Ui.text(g, f, title, x, y + 2, Ui.TEXT);
                 int yy = y + 2 + f.lineHeight + 1;
                 for (String s : l) {
-                    g.text(f, f.plainSubstrByWidth(s, w - 6), x + 6, yy, Ui.HINT);
+                    Ui.text(g, f, f.plainSubstrByWidth(s, w - 6), x + 6, yy, Ui.HINT);
                     yy += f.lineHeight + 1;
                 }
             }
@@ -666,6 +1006,8 @@ public class GradientScreen extends Screen {
 
     private void openEditor(Palette palette, boolean pattern) {
         if (this.minecraft == null) return;
+        PaletteEditScreen.step = 0; // an editor always opens on its first step
+        PatternEditScreen.step = 0;
         this.minecraft.setScreenAndShow(pattern ? new PatternEditScreen(palette) : new PaletteEditScreen(palette));
     }
 
@@ -696,7 +1038,7 @@ public class GradientScreen extends Screen {
         paletteList.setEntries(entries);
     }
 
-    static ItemStack stackOfId(String id) {
+    public static ItemStack stackOfId(String id) {
         if (id == null || id.isEmpty()) return ItemStack.EMPTY;
         Identifier ident = Identifier.tryParse(id);
         if (ident == null) return ItemStack.EMPTY;
@@ -725,7 +1067,7 @@ public class GradientScreen extends Screen {
         int n = PaletteStore.allOf(libraryKind()).size();
         String title = (pattern ? "PATTERNS · " : "PALETTES · ") + n;
         int x = c[0], w = c[1];
-        g.text(this.font, title, x, LIB_Y + 5, Ui.TEXT);
+        Ui.text(g, this.font, title, x, LIB_Y + 5, Ui.TEXT);
         int helpX = x + this.font.width(title) + 4;
         addHelpSpot(helpX, LIB_Y + 4, pattern
                 ? "Patterns: hand-drawn grids of blocks, repeated by Pattern paint. Use one, or make "
@@ -735,7 +1077,7 @@ public class GradientScreen extends Screen {
         g.fill(x, LIB_Y + 18, x + w, LIB_Y + 19, Ui.LINE);
         if (paletteList != null) paletteList.render(g, mouseX, mouseY);
         if (n == 0) {
-            g.text(this.font, this.font.plainSubstrByWidth(pattern
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(pattern
                     ? "No patterns yet — press + New pattern" : "No palettes yet — press + New palette", w),
                     x + 2, LIB_Y + 26, Ui.HINT);
         }
@@ -763,20 +1105,19 @@ public class GradientScreen extends Screen {
     private void renderDeleteConfirm(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         Palette p = PaletteStore.byId(confirmDeleteId);
         String name = p == null ? "?" : p.name;
+        String question = confirmClear ? "Clear all " + markerCount() + " markers?" : "Delete '" + name + "'?";
         g.nextStratum();
         g.fill(0, 0, this.width, this.height, 0xB0000000);
         int[] b = confirmBox();
-        g.fill(b[0], b[1], b[0] + b[2], b[1] + b[3], 0xF0202020);
-        Ui.outline(g, b[0], b[1], b[2], b[3], Ui.BORDER);
-        String msg = this.font.plainSubstrByWidth("Delete '" + name + "'?", b[2] - 16);
-        g.text(this.font, msg, b[0] + (b[2] - this.font.width(msg)) / 2, b[1] + 10, Ui.TEXT);
+        Ui.roundOutline(g, b[0], b[1], b[2], b[3], 5, Ui.BORDER, Ui.PANEL_BG);
+        String msg = this.font.plainSubstrByWidth(question, b[2] - 16);
+        Ui.text(g, this.font, msg, b[0] + (b[2] - this.font.width(msg)) / 2, b[1] + 10, Ui.TEXT);
         for (boolean del : new boolean[]{true, false}) {
             int[] r = confirmBtn(del);
             boolean hover = inRect(r, mouseX, mouseY);
-            if (hover) g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], Ui.HOVER);
-            Ui.outline(g, r[0], r[1], r[2], r[3], Ui.BORDER);
-            String label = del ? "Delete" : "Cancel";
-            g.text(this.font, label, r[0] + (r[2] - this.font.width(label)) / 2, r[1] + 5,
+            Ui.roundRect(g, r[0], r[1], r[2], r[3], 3, hover ? Ui.CARD_HOVER : Ui.CARD);
+            String label = !del ? "Cancel" : confirmClear ? "Clear" : "Delete";
+            Ui.text(g, this.font, label, r[0] + (r[2] - this.font.width(label)) / 2, r[1] + 5,
                     del ? Ui.MISSING : Ui.TEXT);
         }
     }
@@ -784,15 +1125,20 @@ public class GradientScreen extends Screen {
     /** Modal click handling; swallows everything while the confirmation is up. */
     private boolean handleDeleteConfirmClick(double mx, double my, int button) {
         if (button == InputConstants.MOUSE_BUTTON_LEFT && inRect(confirmBtn(true), mx, my)) {
-            PaletteStore.delete(confirmDeleteId);
-            if (paletteSelectedId.equals(confirmDeleteId)) paletteSelectedId = activeIdOf(libraryKind());
-            if (paletteList != null) {
-                paletteList.setActiveId(activeIdOf(libraryKind()));
-                paletteList.select(paletteSelectedId);
+            if (confirmClear) {
+                co.fax.wang.shape.ShapeMarkers.clearAll();
+            } else {
+                PaletteStore.delete(confirmDeleteId);
+                if (paletteSelectedId.equals(confirmDeleteId)) paletteSelectedId = activeIdOf(libraryKind());
+                if (paletteList != null) {
+                    paletteList.setActiveId(activeIdOf(libraryKind()));
+                    paletteList.select(paletteSelectedId);
+                }
+                rebuildPaletteEntries();
             }
-            rebuildPaletteEntries();
         }
-        confirmDeleteId = null; // Delete, Cancel, and click-away all dismiss
+        confirmDeleteId = null; // the action, Cancel, and click-away all dismiss
+        confirmClear = false;
         return true;
     }
 
@@ -861,13 +1207,13 @@ public class GradientScreen extends Screen {
                     g.pose().pushMatrix();
                     g.pose().translate(x + 18 - f.width("?"), y + 18 - f.lineHeight);
                     g.pose().scale(2f, 2f);
-                    g.text(f, "?", 0, 0, Ui.TEXT);
+                    Ui.text(g, f, "?", 0, 0, Ui.TEXT);
                     g.pose().popMatrix();
                     name = fixed ? "No block picked" : matchName(cfg.solidMatch);
                     desc = fixed ? "LMB a block on the left." : "Decided by the block you click.";
                 }
-                g.text(f, f.plainSubstrByWidth(name, w - 42), x + 42, y + 8, fixed && st.isEmpty() ? Ui.ATTENTION : Ui.TEXT);
-                g.text(f, f.plainSubstrByWidth(desc, w - 42), x + 42, y + 20, Ui.HINT);
+                Ui.text(g, f, f.plainSubstrByWidth(name, w - 42), x + 42, y + 8, fixed && st.isEmpty() ? Ui.ATTENTION : Ui.TEXT);
+                Ui.text(g, f, f.plainSubstrByWidth(desc, w - 42), x + 42, y + 20, Ui.HINT);
             }
         });
         right.add(gapRow(2));
@@ -889,15 +1235,10 @@ public class GradientScreen extends Screen {
                 bx = x; by = y; bw = w;
                 int h = height(f);
                 boolean on = ConfigManager.get().solidMatch == m;
-                if (on) g.fill(x, y, x + w, y + h, Ui.SELECTED_FILL);
-                else if (Ui.inside(mx, my, x, y, w, h)) g.fill(x, y, x + w, y + h, Ui.HOVER);
-                Ui.outline(g, x, y, w, h, on ? Ui.SELECTED : ROW_LINE);
-                // Radio dot.
-                int dx = x + 5, dy = y + (h - 7) / 2;
-                Ui.outline(g, dx, dy, 7, 7, on ? Ui.SELECTED : Ui.BORDER);
-                if (on) g.fill(dx + 2, dy + 2, dx + 5, dy + 5, Ui.SELECTED);
-                g.text(f, f.plainSubstrByWidth(matchName(m), w - 22), x + 17, y + 3, Ui.TEXT);
-                g.text(f, f.plainSubstrByWidth(matchDescription(m), w - 22), x + 17, y + 4 + f.lineHeight, Ui.HINT);
+                if (on) Ui.selected(g, x, y, w, h, Ui.ACCENT_USING);
+                else Ui.card(g, x, y, w, h, Ui.inside(mx, my, x, y, w, h));
+                Ui.text(g, f, "§l" + f.plainSubstrByWidth(matchName(m), w - 14), x + 8, y + 3, Ui.TEXT);
+                Ui.text(g, f, f.plainSubstrByWidth(matchDescription(m), w - 14), x + 8, y + 4 + f.lineHeight, Ui.HINT);
             }
             public boolean click(double mx, double my, int button) {
                 if (button != InputConstants.MOUSE_BUTTON_LEFT || !Ui.inside(mx, my, bx, by, bw, height(font))) return false;
@@ -923,9 +1264,8 @@ public class GradientScreen extends Screen {
         Set<String> seen = new HashSet<>();
         for (int slot = from; slot < to; slot++) {
             ItemStack st = items.get(slot);
-            if (!(st.getItem() instanceof BlockItem bi)) continue;
-            Block b = bi.getBlock();
-            if (b.defaultBlockState().isAir()) continue;
+            Block b = Gradient.solidBlockOf(st.getItem());
+            if (b == null) continue;
             Identifier id = BuiltInRegistries.ITEM.getKey(st.getItem());
             if (id == null || !seen.add(id.toString())) continue;
             out.add(new SourceBlock(id.toString(), st.copy(), b));
@@ -982,7 +1322,7 @@ public class GradientScreen extends Screen {
     private void renderSolidView(GuiGraphicsExtractor g, int mouseX, int mouseY, int[] c) {
         int x = c[0], w = c[1];
         Ui.section(g, this.font, x, LIB_Y, w, "Blocks", sourceBlocks.size() + " here");
-        g.text(this.font, "from", x, LIB_Y + Ui.SECTION_H + (Ui.ROW_H - this.font.lineHeight) / 2 + 1, Ui.HINT);
+        Ui.text(g, this.font, "from", x, LIB_Y + Ui.SECTION_H + (Ui.ROW_H - this.font.lineHeight) / 2 + 1, Ui.HINT);
         int ly = solidListY, lh = solidListH;
         GradientConfig cfg = ConfigManager.get();
         boolean fixed = cfg.solidMatch == SolidMatch.SELECTED;
@@ -993,22 +1333,21 @@ public class GradientScreen extends Screen {
             SolidRow row = solidRows.get(i);
             int rh = LIST_ROW_H - 1;
             boolean hover = Ui.inside(mouseX, mouseY, x, ry, w, rh);
-            if (row.selected()) g.fill(x, ry, x + w, ry + rh, Ui.SELECTED_FILL);
-            else if (hover) g.fill(x, ry, x + w, ry + rh, Ui.HOVER);
-            Ui.outline(g, x, ry, w, rh, row.selected() ? Ui.SELECTED : ROW_LINE);
-            g.item(row.sb().stack(), x + 2, ry);
+            if (row.selected()) Ui.selected(g, x, ry, w, rh, Ui.ACCENT_USING);
+            else Ui.card(g, x, ry, w, rh, hover);
+            g.item(row.sb().stack(), x + 3, ry);
             String tag = row.excluded() ? "excluded" : row.selected() && fixed ? "● in use" : "";
             int tagW = tag.isEmpty() ? 0 : this.font.width(tag) + 6;
             String name = this.font.plainSubstrByWidth(row.sb().stack().getHoverName().getString(), w - 26 - tagW);
             int ty = ry + (rh - this.font.lineHeight) / 2 + 1;
-            g.text(this.font, (row.excluded() ? "§m" : "") + name, x + 21, ty, row.excluded() ? Ui.MISSING : Ui.TEXT);
+            Ui.text(g, this.font, (row.excluded() ? "§m" : "") + name, x + 21, ty, row.excluded() ? Ui.MISSING : Ui.TEXT);
             if (!tag.isEmpty()) {
-                g.text(this.font, tag, x + w - 4 - this.font.width(tag), ty, row.excluded() ? Ui.MISSING : Ui.IN_USE);
+                Ui.text(g, this.font, tag, x + w - 4 - this.font.width(tag), ty, row.excluded() ? Ui.MISSING : Ui.IN_USE);
             }
         }
         g.disableScissor();
         if (solidRows.isEmpty()) {
-            g.text(this.font, this.font.plainSubstrByWidth("No blocks in " + cfg.source.displayName(), w),
+            Ui.text(g, this.font, this.font.plainSubstrByWidth("No blocks in " + cfg.source.displayName(), w),
                     x + 2, ly + 4, Ui.HINT);
         }
         if (maxSolidScroll() > 0) {
@@ -1024,67 +1363,87 @@ public class GradientScreen extends Screen {
 
     // ---- Place tab ------------------------------------------------------------------------------
 
-    private static final int TILE_H = 22, TILE_MIN_W = 84, TILE_GAP = 4;
+    private static final int TILE_H = 24, TILE_MIN_W = 84, TILE_GAP = 4;
 
-    private void initPlaceTab() {
-        GradientConfig cfg = ConfigManager.get();
-        int[] c = placeCols();
-        FlowColumn grid = flow(c[0], TOP, c[1], bottom() - TOP);
+    private void initPlacedStep(int[] f) {
+        FlowColumn grid = flow(f[2], TOP, f[3], bottom() - TOP);
+        grid.add(headingRow("Where should it go?"));
         for (PlacementMode.Group group : PlacementMode.groups()) {
             grid.add(sectionRow(grid, group.title(), () -> group.description().toLowerCase(Locale.ROOT)
                     .replaceAll("\\.$", ""), null, null));
-            grid.add(tilesRow(group.modes(), c[1]));
+            grid.add(tilesRow(group.modes(), f[3]));
             grid.add(gapRow(2));
         }
-        grid.add(textRow(() -> hoveredMode != null ? hoveredMode.shortName() + ": " + PlaceOptions.description(hoveredMode)
-                : "Same groups and order as wheel › Place. Off = the paint tool does nothing.", Ui.HINT, c[1]));
+        grid.add(textRow(() -> {
+            PlacementMode m = hoveredMode != null ? hoveredMode : ConfigManager.get().placementMode;
+            return m.shortName() + ": " + PlaceOptions.description(m);
+        }, Ui.HINT, f[3]));
+    }
 
-        int rx = c[2], rw = c[3];
-        FlowColumn right = flow(rx, TOP, rw, bottom() - TOP);
-        right.add(sectionRow(right, "Options", () -> "for " + ConfigManager.get().placementMode.shortName(),
-                "Options change how the selected mode places. Greyed ones don't apply to it. The "
-                        + "yellow dot marks a session-only option (off again after a relaunch).",
+    /**
+     * The options of the selected mode: the ones it uses first, the rest listed apart (greyed)
+     * with nothing hidden, then the marker settings.
+     */
+    private void initOptionsStep(int[] f) {
+        GradientConfig cfg = ConfigManager.get();
+        PlacementMode mode = cfg.placementMode;
+        PaintType type = cfg.activePaintType;
+        int w = f[3];
+        FlowColumn col = flow(f[2], TOP, w, bottom() - TOP);
+        col.add(headingRow("Options for " + mode.shortName()));
+        List<PlaceOptions.Opt> used = new ArrayList<>(), unused = new ArrayList<>();
+        for (PlaceOptions.Opt o : PlaceOptions.toggles()) (o.applies().test(mode, type) ? used : unused).add(o);
+        boolean perpUsed = PlaceOptions.perpSnapApplies(mode, type);
+
+        col.add(sectionRow(col, "Used by " + mode.shortName(), null,
+                "Options change how the selected mode places. The ones it does not use are listed "
+                        + "underneath. The yellow dot marks a session-only option (off again after a relaunch).",
                 "Placement modes"));
-        Supplier<PlacementMode> mode = () -> ConfigManager.get().placementMode;
-        right.add(toggleRow(new Toggle("Don't match palette", "Don't spread over what you just painted.", true,
-                () -> Gradient.dontMatchPalette, v -> Gradient.dontMatchPalette = v)
-                .applies(() -> PlaceOptions.dontMatchApplies(mode.get()))));
-        right.add(toggleRow(new Toggle("Fill voids first", "In markers: level the gaps first.", false,
-                () -> ConfigManager.get().faceFillVoids, v -> { ConfigManager.get().faceFillVoids = v; ConfigManager.save(); })
-                .applies(() -> PlaceOptions.fillVoidsApplies(mode.get()))));
-        right.add(toggleRow(new Toggle("Place in air", "Paint at reach when aiming at nothing.", false,
-                () -> ConfigManager.get().placeInAir, v -> { ConfigManager.get().placeInAir = v; ConfigManager.save(); })
-                .applies(() -> PlaceOptions.placeInAirApplies(mode.get()))));
-        right.add(toggleRow(new Toggle("Only place inside markers", "A click on a marker's outside places nothing.", false,
-                () -> ConfigManager.get().onlyInsideMarkers,
-                v -> { ConfigManager.get().onlyInsideMarkers = v; ConfigManager.save(); })
-                .applies(() -> PlaceOptions.onlyInsideApplies(mode.get()))));
-        BooleanSupplier perpApplies = () -> PlaceOptions.perpSnapApplies(mode.get(), ConfigManager.get().activePaintType);
-        Segmented perp = new Segmented(List.of("45°", "90°"), cfg.perpSnapDegrees == 90 ? 1 : 0, i -> {
+        if (used.isEmpty() && !perpUsed) {
+            col.add(textRow(() -> "Nothing to set for " + mode.shortName() + ".", Ui.HINT, w));
+        }
+        for (PlaceOptions.Opt o : used) {
+            col.add(toggleRow(new Toggle(o.name(), o.note(), o.session(), o.get(), o.set())));
+        }
+        if (perpUsed) addPerpSnap(col, w, true);
+        if (!unused.isEmpty() || !perpUsed) {
+            col.add(gapRow(4));
+            col.add(sectionRow(col, "Not used by " + mode.shortName(), null, null, null));
+            for (PlaceOptions.Opt o : unused) {
+                col.add(toggleRow(new Toggle(o.name(), o.note(), o.session(), o.get(), o.set()).applies(() -> false)));
+            }
+            if (!perpUsed) addPerpSnap(col, w, false);
+        }
+        col.add(gapRow(4));
+
+        col.add(sectionRow(col, "Markers", null,
+                "Marker settings: how far away a point aimed at nothing lands, and clearing "
+                        + "every shape and line.", "Markers"));
+        col.add(sliderRow(new ValueSlider("Marker reach", distToSlider(cfg.maxMarkerDistance),
+                v -> sliderToDist(v) + " blocks",
+                v -> ConfigManager.get().maxMarkerDistance = sliderToDist(v), ConfigManager::save)));
+        col.add(buttonRow(new FlatButton(() -> "Clear all markers (" + markerCount() + ")",
+                FlatButton.Style.DANGER, () -> {
+                    if (markerCount() > 0) confirmClear = true;
+                })));
+    }
+
+    private void addPerpSnap(FlowColumn col, int w, boolean applies) {
+        Segmented perp = new Segmented(List.of("45°", "90°"), ConfigManager.get().perpSnapDegrees == 90 ? 1 : 0, i -> {
             ConfigManager.get().perpSnapDegrees = i == 1 ? 90 : 45;
             ConfigManager.save();
         });
-        right.add(switchRow("Perp snap", perp, rw, perpApplies));
-        right.add(textRow(() -> "Face perp runs and pattern planes.", Ui.HINT, rw));
-        right.add(gapRow(4));
-
-        right.add(sectionRow(right, "Markers", null,
-                "Marker settings: how far away a point aimed at nothing lands, and clearing "
-                        + "every shape and line.", "Markers"));
-        right.add(sliderRow(new ValueSlider("Marker reach", distToSlider(cfg.maxMarkerDistance),
-                v -> sliderToDist(v) + " blocks",
-                v -> ConfigManager.get().maxMarkerDistance = sliderToDist(v), ConfigManager::save)));
-        right.add(buttonRow(new FlatButton(() -> "Clear all markers (" + markerCount() + ")",
-                FlatButton.Style.DANGER, co.fax.wang.shape.ShapeMarkers::clearAll)));
+        col.add(switchRow("Perp snap", perp, w, () -> applies));
+        col.add(textRow(() -> "Face perp runs and pattern planes.", applies ? Ui.HINT : Ui.DIM, w));
     }
 
     private static int markerCount() {
         return co.fax.wang.shape.ShapeMarkers.count();
     }
 
-    /** One group's mode tiles in a grid: name + a few words, selected blue, a stripe of its colour. */
+    /** One group's mode tiles in a grid: a dot of the mode's colour, its name and a few words. */
     private FlowColumn.Row tilesRow(List<PlacementMode> modes, int colW) {
-        int cols = Math.max(1, Math.min(3, (colW + TILE_GAP) / (TILE_MIN_W + TILE_GAP)));
+        int cols = Math.max(1, Math.min(5, (colW + TILE_GAP) / (TILE_MIN_W + TILE_GAP)));
         int rows = (modes.size() + cols - 1) / cols;
         return new FlowColumn.Row() {
             final int[][] boxes = new int[modes.size()][];
@@ -1099,14 +1458,12 @@ public class GradientScreen extends Screen {
                     boolean on = m == current;
                     boolean hover = Ui.inside(mx, my, tx, ty, tw, TILE_H);
                     if (hover) hoveredMode = m;
-                    if (on) g.fill(tx, ty, tx + tw, ty + TILE_H, Ui.SELECTED_FILL);
-                    else if (hover) g.fill(tx, ty, tx + tw, ty + TILE_H, Ui.HOVER);
-                    g.fill(tx + 1, ty + 1, tx + 3, ty + TILE_H - 1, m.color());
-                    Ui.outline(g, tx, ty, tw, TILE_H, on ? Ui.SELECTED : ROW_LINE);
-                    if (on) Ui.outline(g, tx + 1, ty + 1, tw - 2, TILE_H - 2, Ui.SELECTED);
-                    g.text(f, f.plainSubstrByWidth(m.shortName(), tw - 9), tx + 6, ty + 3, Ui.TEXT);
-                    g.text(f, f.plainSubstrByWidth(PlaceOptions.shortDescription(m), tw - 9), tx + 6,
-                            ty + 4 + f.lineHeight, Ui.HINT);
+                    if (on) Ui.selected(g, tx, ty, tw, TILE_H, Ui.ACCENT_PLACED);
+                    else Ui.card(g, tx, ty, tw, TILE_H, hover);
+                    g.fill(tx + 7, ty + 6, tx + 11, ty + 10, m.color());
+                    Ui.text(g, f, "§l" + f.plainSubstrByWidth(m.shortName(), tw - 20), tx + 14, ty + 4, Ui.TEXT);
+                    Ui.text(g, f, f.plainSubstrByWidth(PlaceOptions.shortDescription(m), tw - 10), tx + 7,
+                            ty + 5 + f.lineHeight, Ui.HINT);
                 }
             }
             public boolean click(double mx, double my, int button) {
@@ -1188,8 +1545,8 @@ public class GradientScreen extends Screen {
             right.add(new FlowColumn.Row() {
                 public int height(Font f) { return f.lineHeight + 2; }
                 public void render(GuiGraphicsExtractor g, Font f, int x, int y, int w, int mx, int my) {
-                    g.text(f, f.plainSubstrByWidth(k[0], keyCol - 4), x, y + 1, Ui.TEXT);
-                    g.text(f, f.plainSubstrByWidth(k[1], w - keyCol), x + keyCol, y + 1, Ui.HINT);
+                    Ui.text(g, f, f.plainSubstrByWidth(k[0], keyCol - 4), x, y + 1, Ui.TEXT);
+                    Ui.text(g, f, f.plainSubstrByWidth(k[1], w - keyCol), x + keyCol, y + 1, Ui.HINT);
                 }
             });
         }
@@ -1211,7 +1568,7 @@ public class GradientScreen extends Screen {
         String mod = Gradient.boundKey("modifier");
         List<String[]> out = new ArrayList<>();
         out.add(new String[] {Gradient.boundKey("open"), "Open / close this screen"});
-        out.add(new String[] {Gradient.boundKey("wheel") + " (hold)", "Wheel"});
+        out.add(new String[] {Gradient.boundKey("wheel") + " (hold)", "Quick select"});
         out.add(new String[] {Gradient.boundKey("palette"), "Next palette, pattern or block"});
         out.add(new String[] {use, "Paint (hold to keep going)"});
         out.add(new String[] {attack, "Start marker · shape points"});
@@ -1267,13 +1624,13 @@ public class GradientScreen extends Screen {
         Ui.section(g, this.font, x, TOP, w, "Paint tool", null);
         int cy = TOP + Ui.SECTION_H;
         if (cfg.paintTool.isEmpty()) {
-            g.text(this.font, this.font.plainSubstrByWidth("None yet — pick one below", w), x, cy + 5, Ui.ATTENTION);
+            Ui.text(g, this.font, this.font.plainSubstrByWidth("None yet — pick one below", w), x, cy + 5, Ui.ATTENTION);
         } else {
             g.item(stackOfId(cfg.paintTool), x, cy);
             String tag = "● current";
-            g.text(this.font, this.font.plainSubstrByWidth(Gradient.toolDisplayName(cfg.paintTool),
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(Gradient.toolDisplayName(cfg.paintTool),
                     w - 24 - this.font.width(tag)), x + 20, cy + 5, Ui.TEXT);
-            g.text(this.font, tag, x + w - this.font.width(tag), cy + 5, Ui.IN_USE);
+            Ui.text(g, this.font, tag, x + w - this.font.width(tag), cy + 5, Ui.IN_USE);
         }
 
         int ly = toolListY, lh = toolListH;
@@ -1287,7 +1644,7 @@ public class GradientScreen extends Screen {
             if (current) g.fill(x, ry, x + w, ry + LIST_ROW_H, 0x336BCB8B);
             else if (hover) g.fill(x, ry, x + w, ry + LIST_ROW_H, Ui.HOVER);
             g.item(row.stack(), x + 1, ry + 1);
-            g.text(this.font, this.font.plainSubstrByWidth(row.name(), w - 24), x + 20, ry + 5,
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(row.name(), w - 24), x + 20, ry + 5,
                     current ? Ui.IN_USE : Ui.TEXT);
         }
         g.disableScissor();
@@ -1395,20 +1752,20 @@ public class GradientScreen extends Screen {
         if (finderList != null) finderList.render(g, mouseX, mouseY);
 
         int rx = rightX(), rw = colW();
-        g.text(this.font, "Sort", rx, TOP + 3, Ui.HINT);
+        Ui.text(g, this.font, "Sort", rx, TOP + 3, Ui.HINT);
         Ui.section(g, this.font, rx, TOP + 22, rw, "Reference", finderRef == FinderRef.BLOCK ? "block" : "colour");
         ColorIndex.Entry sel = finderSelectedId.isEmpty() ? null : ColorIndex.byId(finderSelectedId);
         int hy = finderHeaderY;
         if (sel == null) {
-            g.text(this.font, this.font.plainSubstrByWidth("Click a block or pick a colour", rw), rx, hy + 8, Ui.HINT);
+            Ui.text(g, this.font, this.font.plainSubstrByWidth("Click a block or pick a colour", rw), rx, hy + 8, Ui.HINT);
         } else {
             g.fill(rx, hy, rx + 24, hy + 24, 0xFF6E6E6E);
             g.item(sel.stack(), rx + 4, hy + 4);
             g.fill(rx + rw - 17, hy + 4, rx + rw - 1, hy + 20, 0x60FFFFFF);
             g.fill(rx + rw - 16, hy + 5, rx + rw - 2, hy + 19, 0xFF000000 | sel.rgb());
-            g.text(this.font, this.font.plainSubstrByWidth(sel.name(), rw - 50), rx + 30, hy + 2,
+            Ui.text(g, this.font, this.font.plainSubstrByWidth(sel.name(), rw - 50), rx + 30, hy + 2,
                     finderRef == FinderRef.BLOCK ? Ui.TEXT : Ui.HINT);
-            g.text(this.font, String.format("#%06X", sel.rgb()), rx + 30, hy + 14, Ui.HINT);
+            Ui.text(g, this.font, String.format("#%06X", sel.rgb()), rx + 30, hy + 14, Ui.HINT);
         }
         Ui.section(g, this.font, rx, finderFieldY - Ui.SECTION_H, rw, "Pure colour", null);
         if (finderField != null) finderField.render(g, finderHue, finderSat, finderBri);
@@ -1416,7 +1773,7 @@ public class GradientScreen extends Screen {
         int rgb = ColorOrder.hsvToRgb(finderHue, finderSat, finderBri);
         g.fill(rx, finderSwatchY, rx + 20, finderSwatchY + 20, 0x60FFFFFF);
         g.fill(rx + 1, finderSwatchY + 1, rx + 19, finderSwatchY + 19, 0xFF000000 | rgb);
-        g.text(this.font, String.format("#%06X", rgb), rx + 26, finderSwatchY + 6,
+        Ui.text(g, this.font, String.format("#%06X", rgb), rx + 26, finderSwatchY + 6,
                 finderRef == FinderRef.COLOR ? Ui.TEXT : Ui.HINT);
     }
 
@@ -1461,7 +1818,7 @@ public class GradientScreen extends Screen {
         g.fill(x, y, x + w + 8, y + h, 0xF0101010);
         Ui.outline(g, x, y, w + 8, h, Ui.BORDER);
         for (int i = 0; i < lines.size(); i++) {
-            g.text(this.font, lines.get(i), x + 4, y + 4 + i * 10, i == lines.size() - 1 ? Ui.HINT : Ui.TEXT);
+            Ui.text(g, this.font, lines.get(i), x + 4, y + 4 + i * 10, i == lines.size() - 1 ? Ui.HINT : Ui.TEXT);
         }
     }
 
@@ -1487,8 +1844,15 @@ public class GradientScreen extends Screen {
     public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
         double mx = event.x(), my = event.y();
         int button = event.button();
-        if (confirmDeleteId != null) return handleDeleteConfirmClick(mx, my, button);
-        if (my < BAR_H && button == InputConstants.MOUSE_BUTTON_LEFT) {
+        if (modal()) return handleDeleteConfirmClick(mx, my, button);
+        if (tab == Tab.PAINT && button == InputConstants.MOUSE_BUTTON_LEFT) {
+            Step line = railStepAt(mx, my);
+            if (line != null) {
+                setStep(line);
+                return true;
+            }
+        }
+        if (my >= FRAME_Y && my < FRAME_Y + BAR_H && button == InputConstants.MOUSE_BUTTON_LEFT) {
             int[] xs = tabXs();
             for (int i = 0; i < BAR_ORDER.length; i++) {
                 if (mx >= xs[i * 2] - 4 && mx <= xs[i * 2] + xs[i * 2 + 1] + 4) {
@@ -1513,6 +1877,7 @@ public class GradientScreen extends Screen {
 
         switch (tab) {
             case PAINT -> {
+                if (step != Step.USING) break;
                 if (ConfigManager.get().activePaintType == PaintType.SOLID) {
                     String id = solidRowIdAt(mx, my);
                     if (id != null) return handleSolidRowClick(id, button);
@@ -1525,7 +1890,6 @@ public class GradientScreen extends Screen {
                     }
                 }
             }
-            case PLACE -> { }
             case SETTINGS -> {
                 int idx = toolRowAt(mx, my);
                 if (idx >= 0 && button == InputConstants.MOUSE_BUTTON_LEFT) {
@@ -1554,7 +1918,7 @@ public class GradientScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (confirmDeleteId != null) return true;
+        if (modal()) return true;
         for (FlowColumn f : flows) if (f.mouseScrolled(mouseX, mouseY, scrollY, this.font)) return true;
         if (tab == Tab.PAINT && paletteList != null && paletteList.mouseScrolled(mouseX, mouseY, scrollY)) {
             return true;
@@ -1598,13 +1962,14 @@ public class GradientScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
-        if (confirmDeleteId != null && event.isEscape()) { // Esc dismisses the delete confirm
+        if (modal() && event.isEscape()) { // Esc dismisses the confirmation
             confirmDeleteId = null;
+            confirmClear = false;
             return true;
         }
         // The open key closes the screen again — unless a text box is taking the typing.
         boolean typing = getFocused() instanceof EditBox box && box.isFocused();
-        if (!typing && confirmDeleteId == null && Gradient.openKey != null && Gradient.openKey.matches(event)) {
+        if (!typing && !modal() && Gradient.openKey != null && Gradient.openKey.matches(event)) {
             onClose();
             return true;
         }
@@ -1639,7 +2004,8 @@ public class GradientScreen extends Screen {
     private int[] tabXs() {
         int gap = 14;
         int[] out = new int[BAR_ORDER.length * 2];
-        int x = this.width - 10;
+        int[] fr = frame();
+        int x = fr[0] + fr[2] - 12;
         for (int i = BAR_ORDER.length - 1; i >= 0; i--) {
             int w = this.font.width(tabName(BAR_ORDER[i]));
             x -= w;
@@ -1651,41 +2017,45 @@ public class GradientScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mouseX = g.mouseX(), mouseY = g.mouseY();
         // Full-page Ui.BACKDROP underlay so every tab reads against any world (before super
         // → beneath the widgets).
         g.fill(0, 0, this.width, this.height, Ui.BACKDROP);
-        super.extractRenderState(g, mouseX, mouseY, partialTick);
+        int[] fr = frame();
+        g.fill(fr[0], fr[1], fr[0] + fr[2], fr[1] + fr[3], Ui.PANEL_BG);
+        super.extractRenderState(g);
         helpSpots.clear();
         hoveredMode = null;
         renderTitleBar(g, mouseX, mouseY);
         // While the delete confirm is up nothing underneath reacts to hover.
-        int mx = confirmDeleteId != null ? -10000 : mouseX, my = confirmDeleteId != null ? -10000 : mouseY;
+        int mx = modal() ? -10000 : mouseX, my = modal() ? -10000 : mouseY;
         for (FlowColumn f : flows) f.render(g, this.font, mx, my);
         for (Segmented s : switches) s.render(g, this.font, mx, my);
         for (FlatButton b : buttons) b.render(g, this.font, mx, my);
         switch (tab) {
             case PAINT -> renderPaintTab(g, mx, my);
-            case PLACE -> { }
             case FINDER -> renderFinderTab(g, mx, my);
             case SETTINGS -> renderSettingsTab(g, mx, my);
             case HELP -> { if (help != null) help.render(g, mx, my); }
         }
-        if (confirmDeleteId == null) renderHelpSpots(g, mouseX, mouseY);
+        if (!modal()) renderHelpSpots(g, mouseX, mouseY);
     }
 
     private void renderTitleBar(GuiGraphicsExtractor g, int mouseX, int mouseY) {
-        g.fill(0, 0, this.width, BAR_H, BAR_BG);
-        g.fill(0, BAR_H, this.width, BAR_H + 1, Ui.LINE);
-        int textY = (BAR_H - this.font.lineHeight) / 2 + 1;
-        g.text(this.font, "FW Paint", 8, textY, Ui.TEXT);
+        int[] fr = frame();
+        int y0 = fr[1];
+        g.fill(fr[0], y0 + BAR_H, fr[0] + fr[2], y0 + BAR_H + 1, Ui.LINE);
+        int textY = y0 + (BAR_H - this.font.lineHeight) / 2 + 1;
+        Ui.text(g, this.font, "§lFW Paint", fr[0] + 12, textY, Ui.TEXT);
         int[] xs = tabXs();
         for (int i = 0; i < BAR_ORDER.length; i++) {
             Tab t = BAR_ORDER[i];
             boolean on = tab == t;
-            boolean hover = mouseY < BAR_H && mouseX >= xs[i * 2] - 4 && mouseX <= xs[i * 2] + xs[i * 2 + 1] + 4;
-            g.text(this.font, tabName(t), xs[i * 2], textY, on || hover ? Ui.TEXT : Ui.HINT);
-            if (on) g.fill(xs[i * 2] - 2, BAR_H - 2, xs[i * 2] + xs[i * 2 + 1] + 2, BAR_H, Ui.SELECTED);
+            boolean hover = mouseY >= y0 && mouseY < y0 + BAR_H
+                    && mouseX >= xs[i * 2] - 4 && mouseX <= xs[i * 2] + xs[i * 2 + 1] + 4;
+            Ui.text(g, this.font, (on ? "§l" : "") + tabName(t), xs[i * 2], textY, on || hover ? Ui.TEXT : Ui.HINT);
+            if (on) g.fill(xs[i * 2] - 1, y0 + BAR_H - 1, xs[i * 2] + xs[i * 2 + 1] + 2, y0 + BAR_H + 1, Ui.SELECTED);
         }
     }
 

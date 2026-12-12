@@ -46,14 +46,14 @@ public final class FlatButton {
 
     public void render(GuiGraphicsExtractor g, Font font, int mouseX, int mouseY) {
         boolean hover = enabled && Ui.inside(mouseX, mouseY, x, y, w, h);
-        if (style == Style.PRIMARY && enabled) g.fill(x, y, x + w, y + h, hover ? 0xFF4F7FE6 : 0xFF3D6FD9);
-        else if (hover) g.fill(x, y, x + w, y + h, Ui.HOVER);
-        Ui.outline(g, x, y, w, h, enabled ? Ui.BORDER : Ui.LINE);
+        int fill = style == Style.PRIMARY && enabled ? (hover ? Ui.SELECTED_HOVER : Ui.SELECTED)
+                : hover ? Ui.CARD_HOVER : Ui.CARD;
+        Ui.roundRect(g, x, y, w, h, 3, fill);
         String text = font.plainSubstrByWidth(label.get(), w - 4);
         int color = !enabled ? Ui.DIM
-                : style == Style.PRIMARY ? 0xFFFFFFFF
+                : style == Style.PRIMARY ? Ui.ON_SELECTED
                 : style == Style.DANGER ? Ui.MISSING : Ui.TEXT;
-        g.text(font, text, x + (w - font.width(text)) / 2, y + (h - font.lineHeight) / 2 + 1, color);
+        Ui.text(g, font, text, x + (w - font.width(text)) / 2, y + (h - font.lineHeight) / 2 + 1, color);
     }
 
     /** True when the click landed on the button (the action runs only while enabled). */
